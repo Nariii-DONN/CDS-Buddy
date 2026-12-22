@@ -1,0 +1,75 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function registryPath() {
+      return /databases/$(database)/documents/appMeta/registry;
+    }
+
+    function isMember() {
+      return isSignedIn()
+        && exists(registryPath())
+        && request.auth.uid in get(registryPath()).data.memberUids;
+    }
+
+    function isAddingSelfOnly() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids'])
+        && request.resource.data.maxUsers == 5
+        && resource.data.maxUsers == 5
+        && request.resource.data.memberUids is list
+        && resource.data.memberUids is list
+        && resource.data.memberUids.size() < 5
+        && request.resource.data.memberUids.size() <= 5
+        && !(request.auth.uid in resource.data.memberUids)
+        && request.resource.data.memberUids.hasAll(resource.data.memberUids)
+        && request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1
+        && request.auth.uid in request.resource.data.memberUids;
+    }
+
+    function isRemovingSelfOnly() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids'])
+        && request.resource.data.maxUsers == 5
+        && resource.data.maxUsers == 5
+        && request.resource.data.memberUids is list
+        && resource.data.memberUids is list
+        && (request.auth.uid in resource.data.memberUids)
+        && resource.data.memberUids.hasAll(request.resource.data.memberUids)
+        && request.resource.data.memberUids.size() == resource.data.memberUids.size() - 1
+        && !(request.auth.uid in request.resource.data.memberUids);
+    }
+
+    // Stores only opaque UIDs and maxUsers=5 (no emails or personal data).
+    match /appMeta/registry {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll(['maxUsers', 'memberUids'])
+        && request.resource.data.keys().hasOnly(['maxUsers', 'memberUids'])
+        && request.resource.data.maxUsers == 5
+        && request.resource.data.memberUids is list
+        && request.resource.data.memberUids == [request.auth.uid];
+      allow update: if isSignedIn() && (isAddingSelfOnly() || isRemovingSelfOnly());
+      allow delete: if false;
+    }
+
+    // Private per-user profile (name, email, timestamps).
+    match /users/{userId}/profile/{docId} {
+      allow read, write: if isMember() && request.auth.uid == userId;
+    }
+
+    // Private per-user synced study workspace.
+    match /users/{userId}/workspace/{docId} {
+      allow read, write: if isMember() && request.auth.uid == userId;
+    }
+
+    // Deny everything else by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

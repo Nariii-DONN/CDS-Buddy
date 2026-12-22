@@ -1,0 +1,29 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isMember() {
+      return isSignedIn()
+        && firestore.exists(/databases/(default)/documents/appMeta/registry)
+        && request.auth.uid in firestore.get(/databases/(default)/documents/appMeta/registry).data.memberUids;
+    }
+
+    // Private per-user PYQ papers (max 25 MB per file).
+    match /users/{userId}/papers/{fileName} {
+      allow read, delete: if isMember() && request.auth.uid == userId;
+      allow create, update: if isMember()
+        && request.auth.uid == userId
+        && request.resource.size < 25 * 1024 * 1024;
+    }
+
+    // Deny everything else by default.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

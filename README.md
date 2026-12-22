@@ -20,41 +20,23 @@ npm run build
 npm run preview
 ```
 
-## Firebase cloud setup
-The app runs in local-browser mode until Firebase is configured.
+## Firebase cloud setup (multi-user, up to 5 accounts + real-time sync)
+The app uses Firebase Authentication (**Email/Password**), **Cloud Firestore** (real-time cross-device sync + offline IndexedDB cache), and **Firebase Storage** (per-user PDF uploads up to 25 MB).
 
 1. Create a Firebase project at https://console.firebase.google.com/
-2. Add a Web App and copy its configuration.
-3. In Authentication → Sign-in method, enable **Anonymous**.
-4. Create a Firestore database.
-5. Create Firebase Storage.
-6. Copy `.env.example` to `.env` and fill in all `VITE_FIREBASE_*` values.
-7. Restart the Vite dev server.
+2. Add a Web App and copy its configuration into `.env` (using the `VITE_FIREBASE_*` keys from `.env.example`).
+3. In **Authentication → Sign-in method**, enable **Email/Password** (disable Anonymous sign-in).
+4. In **Authentication → Settings → Authorized domains**, add your deployed domain (e.g. `cds-buddy-green.vercel.app`).
+5. Create a **Firestore Database** and publish the rules from [`firestore.rules`](./firestore.rules) (enforces private per-user isolation and an atomic **5-user seat cap** in `appMeta/registry`).
+6. Create **Firebase Storage** and publish the rules from [`storage.rules`](./storage.rules) (requires the same 5-user membership check via cross-service Firestore rules and a 25 MB upload limit; if you use a non-default Firestore database ID, replace `(default)` in `storage.rules`).
+7. Restart `npm run dev` (and set the same 6 `VITE_FIREBASE_*` variables in Vercel Project Settings, then redeploy).
 
-### Suggested Firestore rules
-The app stores each anonymous user's workspace at `users/{uid}/workspace/main`. A starting rule set is:
-```text
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /users/{userId}/workspace/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
-    }
-  }
-}
-```
-### Suggested Storage rules
-```text
-rules_version = '2';
-service firebase.storage {
-  match /b/{bucket}/o {
-    match /users/{userId}/papers/{fileName} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
-    }
-  }
-}
-```
-Review security rules and Firebase quotas before using real personal data. Anonymous authentication is device/session-oriented; for reliable cross-device access, upgrade to email/password or Google sign-in and account linking.
+> **Multi-user limit note**: On the free Spark plan (no server-side Cloud Functions), Firestore and Storage rules strictly block any 6th user from reading or writing data, and the client atomically claims seats via `runTransaction` (cleaning up any rejected 6th Auth signup). To block Auth account creation *before* signup hits Firestore, upgrade to Firebase Identity Platform / Blaze with a `beforeUserCreated` Blocking Function.
+
+## Multi-platform & device sync
+- Sign in with the same email and password on **phone, tablet, or desktop** to see live synced updates via Firestore `onSnapshot` + persistent multi-tab offline caching.
+- Each user's local cache is isolated per UID (`cds-buddy:<uid>`).
+- **Install as an app (PWA)**: The app ships with `public/manifest.webmanifest` and app icons, so you can use **Add to Home Screen** (Android/iOS) or **Install App** (Chrome/Edge desktop).
 
 ## PYQ workflow
 - In **PYQ Library**, create a paper and select the subject/year.
