@@ -1,4 +1,4 @@
-# CDS COMMAND — IMA Preparation Platform
+# CDS Buddy — IMA Preparation Platform
 
 A personal, responsive CDS IMA preparation dashboard with syllabus tracking, PYQ question-bank authoring, timed exams, answer-key grading, result history and backup/restore.
 
