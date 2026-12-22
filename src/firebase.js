@@ -3,6 +3,9 @@ import {
   getAuth,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  GoogleAuthProvider,
+  signInWithPopup,
+  reauthenticateWithPopup,
   sendPasswordResetEmail,
   updateProfile,
   deleteUser,
@@ -84,7 +87,19 @@ export function authErrorMessage(err) {
     return "Email/Password sign-in is not enabled yet in Firebase Console (Authentication → Sign-in method).";
   }
   if (code === "auth/network-request-failed") return "Network error. Check your internet connection and try again.";
-  if (code === "auth/requires-recent-login") return "Please re-enter your password to confirm this action.";
+  if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+    return "Google sign-in was cancelled.";
+  }
+  if (code === "auth/popup-blocked") {
+    return "Popup was blocked by your browser. Allow popups for this site and try again.";
+  }
+  if (code === "auth/account-exists-with-different-credential") {
+    return "An account already exists with this email using a different sign-in method. Try logging in with Email/Password.";
+  }
+  if (code === "auth/unauthorized-domain") {
+    return "This domain is not authorized in Firebase Console (Authentication → Settings → Authorized domains).";
+  }
+  if (code === "auth/requires-recent-login") return "Please re-authenticate to confirm this action.";
   if (code === "permission-denied") {
     return "Access denied by Firebase security rules. Confirm firestore.rules is published and a user seat is available.";
   }
@@ -169,6 +184,37 @@ export async function signInWithEmail({ email, password }) {
   }
 }
 
+export async function signInWithGoogle() {
+  if (!cloudEnabled || !auth) throw makeError("CLOUD_DISABLED", "Firebase is not configured.");
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  const cred = await signInWithPopup(auth, provider);
+  try {
+    const seats = await claimSeat(cred.user.uid);
+    await setDoc(
+      profileRef(cred.user.uid),
+      {
+        name: cred.user.displayName || "",
+        email: (cred.user.email || "").toLowerCase(),
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    );
+    return { user: cred.user, seats };
+  } catch (err) {
+    try {
+      await deleteUser(cred.user);
+    } catch {
+      await signOut(auth).catch(() => {});
+    }
+    throw err;
+  }
+}
+
+export function isPasswordUser(user) {
+  return Boolean(user?.providerData?.some((p) => p.providerId === "password"));
+}
+
 export async function sendPasswordReset(email) {
   if (!cloudEnabled || !auth) throw makeError("CLOUD_DISABLED", "Firebase is not configured.");
   const cleanEmail = email.trim().toLowerCase();
@@ -186,9 +232,15 @@ export async function deleteCurrentAccount(password) {
     throw makeError("CLOUD_DISABLED", "Firebase is not configured.");
   }
   const user = auth.currentUser;
-  if (!password) throw makeError("VALIDATION", "Enter your current password to delete your account.");
-  const credential = EmailAuthProvider.credential(user.email, password);
-  await reauthenticateWithCredential(user, credential);
+  if (isPasswordUser(user)) {
+    if (!password) throw makeError("VALIDATION", "Enter your current password to delete your account.");
+    const credential = EmailAuthProvider.credential(user.email, password);
+    await reauthenticateWithCredential(user, credential);
+  } else {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    await reauthenticateWithPopup(user, provider);
+  }
 
   // Remove private docs while membership is still active.
   await deleteDoc(workspaceRef(user.uid)).catch(() => {});

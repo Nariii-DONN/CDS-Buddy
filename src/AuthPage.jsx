@@ -6,8 +6,20 @@ import {
   cloudEnabled,
   sendPasswordReset,
   signInWithEmail,
+  signInWithGoogle,
   signUpWithEmail,
 } from "./firebase";
+
+function GoogleIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="#EA4335" d="M12 5.04c1.66 0 3.15.57 4.32 1.69l3.24-3.24C17.6 1.66 15.05.6 12 .6 7.55.6 3.71 3.15 1.84 6.86l3.77 2.93C6.5 7.12 9.02 5.04 12 5.04z" />
+      <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58l3.73 2.9c2.18-2.01 3.69-4.97 3.69-8.72z" />
+      <path fill="#FBBC05" d="M5.61 14.21A7.13 7.13 0 0 1 5.23 12c0-.77.14-1.52.38-2.21L1.84 6.86A11.35 11.35 0 0 0 .6 12c0 1.84.44 3.58 1.24 5.14l3.77-2.93z" />
+      <path fill="#34A853" d="M12 23.4c3.05 0 5.61-1.01 7.48-2.74l-3.73-2.9c-1.01.68-2.31 1.09-3.75 1.09-2.98 0-5.5-2.08-6.39-4.88l-3.77 2.93C3.71 20.85 7.55 23.4 12 23.4z" />
+    </svg>
+  );
+}
 
 export default function AuthPage({ onContinueLocal }) {
   const [mode, setMode] = useState("login"); // "login" | "signup" | "reset"
@@ -39,6 +51,19 @@ export default function AuthPage({ onContinueLocal }) {
         await sendPasswordReset(email);
         setInfo("Password reset link sent. Check your inbox (and spam folder).");
       }
+    } catch (err) {
+      setError(authErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGoogle() {
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      await signInWithGoogle();
     } catch (err) {
       setError(authErrorMessage(err));
     } finally {
@@ -202,6 +227,21 @@ export default function AuthPage({ onContinueLocal }) {
                     : "Send reset link"}
             </button>
           </form>
+
+          {mode !== "reset" && (
+            <>
+              <div className="auth-divider"><span>OR</span></div>
+              <button
+                type="button"
+                className="google-btn"
+                disabled={busy || !cloudEnabled}
+                onClick={handleGoogle}
+              >
+                <GoogleIcon />
+                Continue with Google
+              </button>
+            </>
+          )}
 
           <div className="auth-links">
             {mode === "login" ? (

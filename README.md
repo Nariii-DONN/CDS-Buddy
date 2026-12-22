@@ -25,7 +25,7 @@ The app uses Firebase Authentication (**Email/Password**), **Cloud Firestore** (
 
 1. Create a Firebase project at https://console.firebase.google.com/
 2. Add a Web App and copy its configuration into `.env` (using the `VITE_FIREBASE_*` keys from `.env.example`).
-3. In **Authentication → Sign-in method**, enable **Email/Password** (disable Anonymous sign-in).
+3. In **Authentication → Sign-in method**, enable **Email/Password** and **Google** (disable Anonymous sign-in).
 4. In **Authentication → Settings → Authorized domains**, add your deployed domain (e.g. `cds-buddy-green.vercel.app`).
 5. Create a **Firestore Database** and publish the rules from [`firestore.rules`](./firestore.rules) (enforces private per-user isolation and an atomic **5-user seat cap** in `appMeta/registry`).
 6. Create **Firebase Storage** and publish the rules from [`storage.rules`](./storage.rules) (requires the same 5-user membership check via cross-service Firestore rules and a 25 MB upload limit; if you use a non-default Firestore database ID, replace `(default)` in `storage.rules`).

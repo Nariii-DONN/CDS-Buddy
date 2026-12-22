@@ -37,6 +37,7 @@ import {
   cloudUpload,
   deleteCurrentAccount,
   getSeatStatus,
+  isPasswordUser,
   saveWorkspace,
   signOutUser,
   subscribeWorkspace,
@@ -1483,18 +1484,24 @@ function App() {
                 <span>{deleteError}</span>
               </div>
             )}
-            <label htmlFor="delete-pw">
-              Confirm your password
-              <input
-                id="delete-pw"
-                type="password"
-                required
-                autoComplete="current-password"
-                value={deletePw}
-                onChange={(e) => setDeletePw(e.target.value)}
-                placeholder="Enter your password"
-              />
-            </label>
+            {isPasswordUser(user) ? (
+              <label htmlFor="delete-pw">
+                Confirm your password
+                <input
+                  id="delete-pw"
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={deletePw}
+                  onChange={(e) => setDeletePw(e.target.value)}
+                  placeholder="Enter your password"
+                />
+              </label>
+            ) : (
+              <p className="notice">
+                <AlertTriangle size={15} /> Clicking delete will open a Google confirmation popup to verify your account.
+              </p>
+            )}
             <div className="modal-actions">
               <button type="button" className="secondary" onClick={() => setShowDeleteAccount(false)}>
                 Cancel
