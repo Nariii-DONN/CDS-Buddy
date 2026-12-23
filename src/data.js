@@ -25,4 +25,4 @@ export const syllabus = [
 export const WEEKDAYS=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
 export const TIMETABLE_SUBJECTS=["English","GK","Mathematics","Revision","Mock Test","Other"];
 export const emptyTimetable=()=>Object.fromEntries(WEEKDAYS.map(d=>[d,[]]));
-export const initialState={progress:{},tests:[],questions:[],papers:[],timetable:emptyTimetable(),dailyLogs:{},settings:{examDate:"2027-04-11"}};
+export const initialState={progress:{},tests:[],questions:[],papers:[],timetable:emptyTimetable(),dailyLogs:{},preparationStartDate:"",preparationStartedAt:0,settings:{examDate:"2027-04-11"}};

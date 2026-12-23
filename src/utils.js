@@ -23,6 +23,7 @@ export function parseAnswerKey(text){
 export function uid(){return crypto.randomUUID?.()||`${Date.now()}-${Math.random().toString(16).slice(2)}`;}
 
 const DAY_NAMES=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+const MONTH_SHORT=["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
 const VALID_STATUSES=new Set(["present","partial","absent"]);
 
 export function getLocalDateKey(date=new Date()){
@@ -45,6 +46,34 @@ export function shiftDateKey(dateKey,deltaDays){
  return getLocalDateKey(new Date(dt.getFullYear(),dt.getMonth(),dt.getDate()+deltaDays));
 }
 
+export function diffDateKeys(fromKey,toKey){
+ const a=parseDateKey(fromKey);
+ const b=parseDateKey(toKey);
+ if(!a||!b)return 0;
+ const utcA=Date.UTC(a.getFullYear(),a.getMonth(),a.getDate());
+ const utcB=Date.UTC(b.getFullYear(),b.getMonth(),b.getDate());
+ return Math.round((utcB-utcA)/86400000);
+}
+
+export function formatBoxDate(dateKey){
+ const dt=parseDateKey(dateKey);
+ if(!dt)return {day:"",month:""};
+ return {day:String(dt.getDate()),month:MONTH_SHORT[dt.getMonth()]};
+}
+
+export function isPastAutoAbsentCutoff(date=new Date()){
+ return date.getHours()===23&&date.getMinutes()>=59;
+}
+
+export function getMsUntilNextAttendanceTick(date=new Date()){
+ const target=new Date(date.getFullYear(),date.getMonth(),date.getDate(),23,59,0,50);
+ if(date.getTime()>=target.getTime()){
+  target.setDate(target.getDate()+1);
+  target.setHours(0,0,0,50);
+ }
+ return Math.max(250,target.getTime()-date.getTime());
+}
+
 export function getWeekdayForDateKey(dateKey){
  const dt=parseDateKey(dateKey)||new Date();
  return DAY_NAMES[dt.getDay()];
@@ -64,6 +93,7 @@ export function normalizeDailyLogs(raw){
   const ratingNum=Number(val.rating);
   out[key]={
    status:VALID_STATUSES.has(val.status)?val.status:"",
+   autoMarked:Boolean(val.autoMarked),
    startedAt:typeof val.startedAt==="number"?val.startedAt:0,
    rating:Number.isFinite(ratingNum)&&ratingNum>=1&&ratingNum<=5?Math.round(ratingNum):0,
    completedSlotIds:Array.isArray(val.completedSlotIds)?[...new Set(val.completedSlotIds.filter(x=>typeof x==="string"))]:[],
@@ -74,10 +104,50 @@ export function normalizeDailyLogs(raw){
  return out;
 }
 
-export function computeAttendanceStats(dailyLogs,todayKey=getLocalDateKey()){
+export function inferPreparationStartDate(dailyLogs,todayKey=getLocalDateKey()){
  const logs=normalizeDailyLogs(dailyLogs);
+ const candidates=Object.entries(logs)
+  .filter(([key,entry])=>key<=todayKey&&(Boolean(entry.status)||entry.startedAt>0))
+  .map(([key])=>key)
+  .sort();
+ return candidates[0]||"";
+}
+
+export function applyAutoAbsent(dailyLogs,preparationStartDate,now=new Date()){
+ const logs=normalizeDailyLogs(dailyLogs);
+ if(!parseDateKey(preparationStartDate))return {logs,changed:false,markedDates:[]};
+ const todayKey=getLocalDateKey(now);
+ const totalDays=diffDateKeys(preparationStartDate,todayKey);
+ if(totalDays<0)return {logs,changed:false,markedDates:[]};
+ const includeToday=isPastAutoAbsentCutoff(now);
+ const maxOffset=Math.min(3650,includeToday?totalDays:totalDays-1);
+ const markedDates=[];
+ const ts=now.getTime();
+ for(let offset=0;offset<=maxOffset;offset++){
+  const key=shiftDateKey(preparationStartDate,offset);
+  const prev=logs[key];
+  if(!prev?.status){
+   logs[key]={
+    status:"absent",
+    autoMarked:true,
+    startedAt:prev?.startedAt||0,
+    rating:prev?.rating||0,
+    completedSlotIds:prev?.completedSlotIds||[],
+    note:prev?.note||"",
+    updatedAt:ts,
+   };
+   markedDates.push(key);
+  }
+ }
+ return {logs,changed:markedDates.length>0,markedDates};
+}
+
+export function computeAttendanceStats(dailyLogs,todayKey=getLocalDateKey(),preparationStartDate="",stripPage=null){
+ const logs=normalizeDailyLogs(dailyLogs);
+ const effectiveStart=parseDateKey(preparationStartDate)?preparationStartDate:inferPreparationStartDate(logs,todayKey);
  let presentCount=0,partialCount=0,absentCount=0,ratingSum=0,ratingCount=0;
- for(const entry of Object.values(logs)){
+ for(const [key,entry] of Object.entries(logs)){
+  if(effectiveStart&&(key<effectiveStart||key>todayKey))continue;
   if(entry.status==="present")presentCount++;
   else if(entry.status==="partial")partialCount++;
   else if(entry.status==="absent")absentCount++;
@@ -87,17 +157,48 @@ export function computeAttendanceStats(dailyLogs,todayKey=getLocalDateKey()){
  let streak=0;
  const todayStatus=logs[todayKey]?.status;
  let cursor=(todayStatus==="present"||todayStatus==="partial")?todayKey:shiftDateKey(todayKey,-1);
- for(let i=0;i<365;i++){
+ for(let i=0;i<3650;i++){
+  if(effectiveStart&&cursor<effectiveStart)break;
   const st=logs[cursor]?.status;
   if(st==="present"||st==="partial"){streak++;cursor=shiftDateKey(cursor,-1);}
   else break;
  }
- const last14=[];
- for(let i=13;i>=0;i--){
-  const key=shiftDateKey(todayKey,-i);
-  last14.push({dateKey:key,status:logs[key]?.status||"",rating:logs[key]?.rating||0});
+ let last14=[];
+ let prepDayNumber=0;
+ let windowPage=0;
+ let totalPages=1;
+ let windowStartDay=0;
+ let windowEndDay=0;
+ if(effectiveStart){
+  const elapsedDays=Math.max(0,diffDateKeys(effectiveStart,todayKey));
+  prepDayNumber=elapsedDays+1;
+  totalPages=Math.floor(elapsedDays/14)+1;
+  windowPage=stripPage===null?totalPages-1:Math.max(0,Math.min(totalPages-1,stripPage));
+  const startOffset=windowPage*14;
+  windowStartDay=startOffset+1;
+  windowEndDay=startOffset+14;
+  for(let i=0;i<14;i++){
+   const key=shiftDateKey(effectiveStart,startOffset+i);
+   const isFuture=key>todayKey;
+   const entry=logs[key];
+   last14.push({
+    dateKey:key,
+    dayNumber:startOffset+i+1,
+    status:isFuture?"":(entry?.status||""),
+    autoMarked:Boolean(!isFuture&&entry?.autoMarked&&entry?.status==="absent"),
+    isFuture,
+    isToday:key===todayKey,
+    rating:entry?.rating||0,
+   });
+  }
  }
  return {
+  effectiveStart,
+  prepDayNumber,
+  windowPage,
+  totalPages,
+  windowStartDay,
+  windowEndDay,
   streak,
   presentCount,
   partialCount,

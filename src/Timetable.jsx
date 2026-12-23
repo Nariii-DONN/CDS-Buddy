@@ -6,7 +6,9 @@ import {
   Clock3,
   Copy,
   Flame,
+  Lock,
   Pencil,
+  Play,
   Plus,
   Sparkles,
   Trash2,
@@ -15,10 +17,14 @@ import {
 import { TIMETABLE_SUBJECTS, WEEKDAYS, emptyTimetable } from "./data";
 import {
   computeAttendanceStats,
+  diffDateKeys,
+  formatBoxDate,
   formatShortDate,
   getLocalDateKey,
   getWeekdayForDateKey,
+  inferPreparationStartDate,
   normalizeDailyLogs,
+  parseDateKey,
   shiftDateKey,
   uid,
 } from "./utils";
@@ -140,22 +146,55 @@ function buildStarterTimetable() {
   };
 }
 
-export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs, focusTodayToken, notify }) {
-  const todayKey = getLocalDateKey();
-  const today = getTodayName();
+export default function Timetable({
+  timetable,
+  onChange,
+  dailyLogs,
+  onChangeLogs,
+  preparationStartDate,
+  onRequestStartPrep,
+  todayKey: todayKeyProp,
+  isTodayCutoffPassed = false,
+  focusTodayToken,
+  notify,
+}) {
+  const todayKey = todayKeyProp || getLocalDateKey();
+  const today = getWeekdayForDateKey(todayKey);
   const safe = useMemo(() => normalizeTimetable(timetable), [timetable]);
   const safeLogs = useMemo(() => normalizeDailyLogs(dailyLogs), [dailyLogs]);
+  const effectiveStart = useMemo(
+    () =>
+      parseDateKey(preparationStartDate)
+        ? preparationStartDate
+        : inferPreparationStartDate(safeLogs, todayKey),
+    [preparationStartDate, safeLogs, todayKey]
+  );
+  const isPrepStarted = Boolean(effectiveStart);
 
   const [viewMode, setViewMode] = useState("week"); // "week" | "day"
   const [selectedDay, setSelectedDay] = useState(today);
   const [logDate, setLogDate] = useState(todayKey);
+  const [stripPage, setStripPage] = useState(null);
 
   useEffect(() => {
     if (!focusTodayToken) return;
     setLogDate(todayKey);
     setSelectedDay(today);
+    setStripPage(null);
     setViewMode("day");
   }, [focusTodayToken, todayKey, today]);
+
+  useEffect(() => {
+    if (logDate > todayKey) {
+      setLogDate(todayKey);
+      setSelectedDay(getWeekdayForDateKey(todayKey));
+      setStripPage(null);
+    } else if (effectiveStart && logDate < effectiveStart) {
+      setLogDate(effectiveStart);
+      setSelectedDay(getWeekdayForDateKey(effectiveStart));
+      setStripPage(null);
+    }
+  }, [effectiveStart, logDate, todayKey]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null); // { day, id } | null
@@ -307,18 +346,36 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
   const logWeekday = getWeekdayForDateKey(logDate);
   const logEntry = safeLogs[logDate] || {
     status: "",
+    autoMarked: false,
     startedAt: 0,
     rating: 0,
     completedSlotIds: [],
     note: "",
     updatedAt: 0,
   };
-  const attendanceStats = useMemo(() => computeAttendanceStats(safeLogs, todayKey), [safeLogs, todayKey]);
+  const selectedWindowPage = useMemo(() => {
+    if (!effectiveStart) return 0;
+    const elapsed = Math.max(0, diffDateKeys(effectiveStart, todayKey));
+    const maxPage = Math.floor(elapsed / 14);
+    const offset = Math.max(0, diffDateKeys(effectiveStart, logDate));
+    return Math.min(maxPage, Math.floor(offset / 14));
+  }, [effectiveStart, logDate, todayKey]);
+  const attendanceStats = useMemo(
+    () =>
+      computeAttendanceStats(
+        safeLogs,
+        todayKey,
+        effectiveStart,
+        stripPage === null ? selectedWindowPage : stripPage
+      ),
+    [safeLogs, todayKey, effectiveStart, stripPage, selectedWindowPage]
+  );
 
   function updateLog(dateKey, patch) {
-    if (!onChangeLogs) return;
+    if (!onChangeLogs || !isPrepStarted) return;
     const prev = safeLogs[dateKey] || {
       status: "",
+      autoMarked: false,
       startedAt: 0,
       rating: 0,
       completedSlotIds: [],
@@ -337,8 +394,10 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
 
   function selectCheckinDate(nextKey) {
     if (nextKey > todayKey) return;
+    if (effectiveStart && nextKey < effectiveStart) return;
     setLogDate(nextKey);
     setSelectedDay(getWeekdayForDateKey(nextKey));
+    setStripPage(null);
   }
 
   const STATUS_OPTIONS = [
@@ -370,19 +429,42 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
       <section className="panel att-card">
         <div className="att-head">
           <div>
-            <div className="eyebrow">DAILY ATTENDANCE</div>
+            <div className="eyebrow">
+              DAILY ATTENDANCE{isPrepStarted ? ` · DAY ${attendanceStats.prepDayNumber}` : ""}
+            </div>
             <h3>{logDate === todayKey ? `Today · ${logWeekday}` : `${formatShortDate(logDate)} (${logWeekday})`}</h3>
-            {logEntry.startedAt > 0 && (
-              <small className="muted">
-                Started at {new Date(logEntry.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-              </small>
-            )}
+            <div className="att-meta-row">
+              {isPrepStarted ? (
+                <>
+                  <span className="att-lock-note" title="Preparation cannot be cancelled once started">
+                    <Lock size={11} /> Started {formatShortDate(effectiveStart)} · Cannot be cancelled
+                  </span>
+                  {logEntry.startedAt > 0 && (
+                    <small className="muted">
+                      Started at{" "}
+                      {new Date(logEntry.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                    </small>
+                  )}
+                  {logEntry.autoMarked && logEntry.status === "absent" && (
+                    <span className="att-auto-note">Auto-marked absent at 11:59 PM</span>
+                  )}
+                  {!logEntry.status && logDate === todayKey && !isTodayCutoffPassed && (
+                    <span className="att-deadline-note">Unmarked — auto-marks Absent at 11:59 PM</span>
+                  )}
+                </>
+              ) : (
+                <small className="muted">
+                  Start preparation once to lock Day 1 and enable daily attendance tracking.
+                </small>
+              )}
+            </div>
           </div>
           <div className="att-date-nav">
             <button
               type="button"
               className="icon-btn att-nav-btn"
               aria-label="Previous day"
+              disabled={!isPrepStarted || (effectiveStart ? logDate <= effectiveStart : false)}
               onClick={() => selectCheckinDate(shiftDateKey(logDate, -1))}
             >
               <ChevronLeft size={16} />
@@ -391,7 +473,9 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
               type="date"
               className="att-date-input"
               aria-label="Select attendance date"
+              min={effectiveStart || undefined}
               max={todayKey}
+              disabled={!isPrepStarted}
               value={logDate}
               onChange={(e) => {
                 if (e.target.value) selectCheckinDate(e.target.value);
@@ -401,12 +485,12 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
               type="button"
               className="icon-btn att-nav-btn"
               aria-label="Next day"
-              disabled={logDate >= todayKey}
+              disabled={!isPrepStarted || logDate >= todayKey}
               onClick={() => selectCheckinDate(shiftDateKey(logDate, 1))}
             >
               <ChevronRight size={16} />
             </button>
-            {logDate !== todayKey && (
+            {isPrepStarted && logDate !== todayKey && (
               <button type="button" className="tt-chip active" onClick={() => selectCheckinDate(todayKey)}>
                 Today
               </button>
@@ -422,20 +506,37 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
                 <button
                   key={val}
                   type="button"
+                  disabled={!isPrepStarted}
                   aria-pressed={logEntry.status === val}
                   className={`att-status-btn ${val} ${logEntry.status === val ? "active" : ""}`}
                   onClick={() => {
-                    const nextStatus = logEntry.status === val ? "" : val;
+                    const isFinalized = logDate < todayKey || (logDate === todayKey && isTodayCutoffPassed);
+                    const isSame = logEntry.status === val;
+                    if (isSame && isFinalized) {
+                      notify(`Already marked ${label} for ${formatShortDate(logDate)}`);
+                      return;
+                    }
+                    const nextStatus = isSame ? "" : val;
                     updateLog(logDate, {
                       status: nextStatus,
+                      autoMarked: false,
                       startedAt: nextStatus === "present" && !logEntry.startedAt ? Date.now() : logEntry.startedAt,
                     });
-                    notify(nextStatus ? `Marked ${label} for ${formatShortDate(logDate)}` : "Attendance cleared");
+                    notify(
+                      nextStatus
+                        ? `Marked ${label} for ${formatShortDate(logDate)}`
+                        : "Cleared — will auto-mark Absent at 11:59 PM"
+                    );
                   }}
                 >
                   {label}
                 </button>
               ))}
+              {!isPrepStarted && onRequestStartPrep && (
+                <button type="button" className="primary" onClick={onRequestStartPrep}>
+                  <Play size={14} /> Start preparation
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -461,17 +562,82 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
             <b>{attendanceStats.absentCount}</b>
             <small>absent</small>
           </div>
-          <div className="att-strip" aria-label="Last 14 days attendance">
-            {attendanceStats.last14.map((d) => (
-              <button
-                key={d.dateKey}
-                type="button"
-                title={`${formatShortDate(d.dateKey)}: ${d.status || "Not marked"}`}
-                aria-label={`${formatShortDate(d.dateKey)}: ${d.status || "Not marked"}`}
-                className={`att-cell ${d.status || "unmarked"} ${d.dateKey === logDate ? "selected" : ""}`}
-                onClick={() => selectCheckinDate(d.dateKey)}
-              />
-            ))}
+          <div className="att-strip-wrap">
+            {isPrepStarted && attendanceStats.totalPages > 1 && (
+              <div className="att-strip-pager" aria-label="Attendance day window">
+                <button
+                  type="button"
+                  className="icon-btn att-strip-nav"
+                  aria-label="Previous 14 days"
+                  disabled={attendanceStats.windowPage <= 0}
+                  onClick={() => setStripPage(Math.max(0, attendanceStats.windowPage - 1))}
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <span className="att-window-label">
+                  D{attendanceStats.windowStartDay}–{attendanceStats.windowEndDay}
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn att-strip-nav"
+                  aria-label="Next 14 days"
+                  disabled={attendanceStats.windowPage >= attendanceStats.totalPages - 1}
+                  onClick={() =>
+                    setStripPage(Math.min(attendanceStats.totalPages - 1, attendanceStats.windowPage + 1))
+                  }
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
+            <div
+              className="att-strip"
+              aria-label={
+                isPrepStarted
+                  ? `Days ${attendanceStats.windowStartDay} to ${attendanceStats.windowEndDay} attendance`
+                  : "Attendance calendar starts on Day 1"
+              }
+            >
+              {isPrepStarted
+                ? attendanceStats.last14.map((d) => {
+                    const { day, month } = formatBoxDate(d.dateKey);
+                    const stateLabel = d.isFuture
+                      ? "Upcoming"
+                      : d.status
+                        ? `${d.status[0].toUpperCase()}${d.status.slice(1)}${d.autoMarked ? " (auto-marked at 11:59 PM)" : ""}`
+                        : d.isToday
+                          ? "Not marked (auto-marks Absent at 11:59 PM)"
+                          : "Not marked";
+                    const ariaText = `Day ${d.dayNumber} · ${formatShortDate(d.dateKey)}: ${stateLabel}`;
+                    return (
+                      <button
+                        key={d.dateKey}
+                        type="button"
+                        disabled={d.isFuture}
+                        title={ariaText}
+                        aria-label={ariaText}
+                        aria-pressed={!d.isFuture && d.dateKey === logDate}
+                        className={`att-cell ${d.isFuture ? "upcoming" : d.status || "unmarked"} ${d.isToday ? "today" : ""} ${d.dateKey === logDate ? "selected" : ""}`}
+                        onClick={() => {
+                          if (!d.isFuture) selectCheckinDate(d.dateKey);
+                        }}
+                      >
+                        <span className="att-cell-day">{day}</span>
+                        <span className="att-cell-month">{month}</span>
+                      </button>
+                    );
+                  })
+                : Array.from({ length: 14 }, (_, idx) => (
+                    <button
+                      key={`placeholder-${idx}`}
+                      type="button"
+                      disabled
+                      title="Start preparation to begin Day 1"
+                      aria-label={`Preparation day ${idx + 1} (not started)`}
+                      className="att-cell unmarked"
+                    />
+                  ))}
+            </div>
           </div>
         </div>
       </section>

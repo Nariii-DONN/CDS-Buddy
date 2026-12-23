@@ -14,6 +14,7 @@ import {
   ExternalLink,
   FileText,
   Home,
+  Lock,
   LogOut,
   Play,
   Plus,
@@ -30,10 +31,16 @@ import {
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { syllabus, initialState } from "./data";
 import {
+  applyAutoAbsent,
   computeAttendanceStats,
+  formatShortDate,
   getLocalDateKey,
+  getMsUntilNextAttendanceTick,
+  inferPreparationStartDate,
+  isPastAutoAbsentCutoff,
   normalizeDailyLogs,
   parseAnswerKey,
+  parseDateKey,
   scoreTest,
   uid,
 } from "./utils";
@@ -58,6 +65,18 @@ import "./style.css";
 
 function normalizeState(raw) {
   if (!raw || typeof raw !== "object") return initialState;
+  const dailyLogs = normalizeDailyLogs(raw.dailyLogs);
+  const rawStart =
+    typeof raw.preparationStartDate === "string" && parseDateKey(raw.preparationStartDate)
+      ? raw.preparationStartDate
+      : "";
+  const preparationStartDate = rawStart || inferPreparationStartDate(dailyLogs);
+  const preparationStartedAt =
+    typeof raw.preparationStartedAt === "number" && raw.preparationStartedAt > 0
+      ? raw.preparationStartedAt
+      : preparationStartDate && dailyLogs[preparationStartDate]?.startedAt > 0
+        ? dailyLogs[preparationStartDate].startedAt
+        : 0;
   return {
     ...initialState,
     ...raw,
@@ -66,7 +85,9 @@ function normalizeState(raw) {
     questions: Array.isArray(raw.questions) ? raw.questions : [],
     papers: Array.isArray(raw.papers) ? raw.papers : [],
     timetable: normalizeTimetable(raw.timetable),
-    dailyLogs: normalizeDailyLogs(raw.dailyLogs),
+    dailyLogs,
+    preparationStartDate,
+    preparationStartedAt,
     settings: { ...initialState.settings, ...(raw.settings && typeof raw.settings === "object" ? raw.settings : {}) },
   };
 }
@@ -85,7 +106,8 @@ function hasWorkspaceContent(d) {
     (Array.isArray(d.tests) && d.tests.length > 0) ||
     (Array.isArray(d.papers) && d.papers.length > 0) ||
     Boolean(hasTimetable) ||
-    Boolean(hasDailyLogs)
+    Boolean(hasDailyLogs) ||
+    Boolean(d.preparationStartDate)
   );
 }
 
@@ -122,10 +144,13 @@ function App() {
 
   const [data, setData] = useState(initialState);
   const [ready, setReady] = useState(false);
+  const [remoteHydrated, setRemoteHydrated] = useState(!cloudEnabled);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [tab, setTab] = useState("Dashboard");
   const [focusTodayToken, setFocusTodayToken] = useState(0);
   const [expanded, setExpanded] = useState({});
   const [showAdd, setShowAdd] = useState(false);
+  const [showStartPrepModal, setShowStartPrepModal] = useState(false);
   const [showDeleteAccount, setShowDeleteAccount] = useState(false);
   const [deletePw, setDeletePw] = useState("");
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -226,6 +251,7 @@ function App() {
     if (cloudEnabled && !user && !localBypass) {
       setData(initialState);
       setReady(false);
+      setRemoteHydrated(false);
       return undefined;
     }
 
@@ -243,10 +269,12 @@ function App() {
 
     if (!cloudEnabled || !user) {
       setSyncState("local");
+      setRemoteHydrated(true);
       setReady(true);
       return undefined;
     }
 
+    setRemoteHydrated(false);
     setSyncState(online ? "syncing" : "offline");
     setReady(true);
 
@@ -261,6 +289,7 @@ function App() {
         const isFirst = firstSnap;
         firstSnap = false;
         hasRemoteSnapshotRef.current = true;
+        setRemoteHydrated(true);
 
         if (snap.exists && snap.data) {
           if (snap.updatedAt > lastAppliedTsRef.current || isFirst) {
@@ -334,17 +363,72 @@ function App() {
     }, 450);
   }, [data, ready, user?.uid, storageKey, localBypass]);
 
+  // Keep local time aligned to the 11:59 PM auto-absent cutoff and midnight rollover.
   useEffect(() => {
-    if (!showAdd && !showDeleteAccount) return;
+    let timerId = null;
+    const scheduleNext = () => {
+      if (timerId) clearTimeout(timerId);
+      timerId = setTimeout(() => {
+        setNowTick(Date.now());
+        scheduleNext();
+      }, getMsUntilNextAttendanceTick(new Date()));
+    };
+    scheduleNext();
+    const onWake = () => {
+      if (document.visibilityState === "visible") {
+        setNowTick(Date.now());
+        scheduleNext();
+      }
+    };
+    const intervalId = setInterval(() => setNowTick(Date.now()), 60000);
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("focus", onWake);
+    return () => {
+      if (timerId) clearTimeout(timerId);
+      clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("focus", onWake);
+    };
+  }, []);
+
+  // Auto-mark unmarked days as Absent once 11:59 PM local time is reached.
+  // Runs only after remote hydration so we never overwrite another device's manual mark.
+  useEffect(() => {
+    if (!ready || !remoteHydrated) return;
+    if (cloudEnabled && !user && !localBypass) return;
+    const prepStart = data.preparationStartDate;
+    if (!prepStart) return;
+    const now = new Date(nowTick);
+    const preview = applyAutoAbsent(data.dailyLogs, prepStart, now);
+    if (!preview.changed) return;
+    setData((d) => {
+      if (!d.preparationStartDate) return d;
+      const next = applyAutoAbsent(d.dailyLogs, d.preparationStartDate, new Date());
+      if (!next.changed) return d;
+      return { ...d, dailyLogs: next.logs };
+    });
+    const currentToday = getLocalDateKey(now);
+    if (preview.markedDates.includes(currentToday)) {
+      notify("11:59 PM reached — today auto-marked Absent");
+    } else if (preview.markedDates.length > 0) {
+      notify(
+        `Auto-marked ${preview.markedDates.length} missed day${preview.markedDates.length > 1 ? "s" : ""} Absent`
+      );
+    }
+  }, [ready, remoteHydrated, user?.uid, localBypass, data.preparationStartDate, data.dailyLogs, nowTick]);
+
+  useEffect(() => {
+    if (!showAdd && !showDeleteAccount && !showStartPrepModal) return;
     const onKey = (e) => {
       if (e.key === "Escape") {
         setShowAdd(false);
         setShowDeleteAccount(false);
+        setShowStartPrepModal(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [showAdd, showDeleteAccount]);
+  }, [showAdd, showDeleteAccount, showStartPrepModal]);
 
   useEffect(() => {
     if (!activeTest) return;
@@ -380,10 +464,16 @@ function App() {
       ),
     []
   );
-  const todayKey = getLocalDateKey();
+  const todayKey = useMemo(() => getLocalDateKey(new Date(nowTick)), [nowTick]);
+  const isTodayCutoffPassed = isPastAutoAbsentCutoff(new Date(nowTick));
   const safeDailyLogs = useMemo(() => normalizeDailyLogs(data.dailyLogs), [data.dailyLogs]);
-  const todayLog = safeDailyLogs[todayKey] || { status: "", rating: 0, completedSlotIds: [] };
-  const attStats = useMemo(() => computeAttendanceStats(safeDailyLogs, todayKey), [safeDailyLogs, todayKey]);
+  const preparationStartDate = data.preparationStartDate || inferPreparationStartDate(safeDailyLogs, todayKey);
+  const isPrepStarted = Boolean(preparationStartDate);
+  const todayLog = safeDailyLogs[todayKey] || { status: "", autoMarked: false, rating: 0, completedSlotIds: [] };
+  const attStats = useMemo(
+    () => computeAttendanceStats(safeDailyLogs, todayKey, preparationStartDate),
+    [safeDailyLogs, todayKey, preparationStartDate]
+  );
   const done = allTopics.filter((t) => data.progress[t.id]).length;
   const overall = allTopics.length ? Math.round((done / allTopics.length) * 100) : 0;
   const subjectStats = syllabus.map((s) => {
@@ -599,12 +689,29 @@ function App() {
             ? "Check Settings / connection"
             : "Configure Firebase for cloud sync";
 
-  function startTodayPreparation() {
-    const todayKey = getLocalDateKey();
+  function handleHeroPrepClick() {
+    if (!isPrepStarted) {
+      setShowStartPrepModal(true);
+      return;
+    }
+    setFocusTodayToken((n) => n + 1);
+    setTab("Timetable");
+  }
+
+  function confirmStartPreparation() {
+    const startKey = getLocalDateKey();
+    const startedTs = Date.now();
+    if (preparationStartDate) {
+      setShowStartPrepModal(false);
+      return;
+    }
     setData((d) => {
+      const existingStart = d.preparationStartDate || inferPreparationStartDate(d.dailyLogs, startKey);
+      if (existingStart) return d;
       const logs = normalizeDailyLogs(d.dailyLogs);
-      const prev = logs[todayKey] || {
+      const prev = logs[startKey] || {
         status: "",
+        autoMarked: false,
         startedAt: 0,
         rating: 0,
         completedSlotIds: [],
@@ -613,28 +720,34 @@ function App() {
       };
       return {
         ...d,
+        preparationStartDate: startKey,
+        preparationStartedAt: startedTs,
         dailyLogs: {
           ...logs,
-          [todayKey]: {
+          [startKey]: {
             ...prev,
-            status: prev.status === "partial" ? "partial" : "present",
-            startedAt: prev.startedAt || Date.now(),
-            updatedAt: Date.now(),
+            status: prev.status || "present",
+            autoMarked: false,
+            startedAt: prev.startedAt || startedTs,
+            updatedAt: startedTs,
           },
         },
       };
     });
+    setShowStartPrepModal(false);
     setFocusTodayToken((n) => n + 1);
     setTab("Timetable");
-    notify("Today marked Present");
+    notify("Preparation started · Day 1 marked Present");
   }
 
   function toggleTodaySlot(slotId) {
-    const todayKey = getLocalDateKey();
+    const currentToday = getLocalDateKey();
+    const cutoffPassed = isPastAutoAbsentCutoff(new Date());
     setData((d) => {
       const logs = normalizeDailyLogs(d.dailyLogs);
-      const prev = logs[todayKey] || {
+      const prev = logs[currentToday] || {
         status: "",
+        autoMarked: false,
         startedAt: 0,
         rating: 0,
         completedSlotIds: [],
@@ -645,14 +758,17 @@ function App() {
       const nextIds = exists
         ? prev.completedSlotIds.filter((id) => id !== slotId)
         : [...prev.completedSlotIds, slotId];
+      const shouldMarkPresent =
+        Boolean(d.preparationStartDate) && !exists && !prev.status && !cutoffPassed;
       return {
         ...d,
         dailyLogs: {
           ...logs,
-          [todayKey]: {
+          [currentToday]: {
             ...prev,
-            status: !exists && !prev.status ? "present" : prev.status,
-            startedAt: !exists && !prev.startedAt ? Date.now() : prev.startedAt,
+            status: shouldMarkPresent ? "present" : prev.status,
+            autoMarked: shouldMarkPresent ? false : prev.autoMarked,
+            startedAt: shouldMarkPresent && !prev.startedAt ? Date.now() : prev.startedAt,
             completedSlotIds: nextIds,
             updatedAt: Date.now(),
           },
@@ -769,18 +885,29 @@ function App() {
                 </h2>
                 <p>Track every topic, test your readiness and turn preparation into measurable progress.</p>
                 <div className="hero-actions">
-                  <button className="primary" onClick={startTodayPreparation}>
-                    <Play size={16} /> {todayLog.status === "present" || todayLog.status === "partial" ? "Today's check-in" : "Start preparation"}
+                  <button className="primary" onClick={handleHeroPrepClick}>
+                    <Play size={16} /> {isPrepStarted ? "Today's check-in" : "Start preparation"}
                   </button>
                   <button className="secondary" onClick={() => setTab("Syllabus")}>
                     Continue syllabus <ChevronRight size={16} />
                   </button>
                 </div>
-                {(todayLog.status || attStats.streak > 0) && (
+                {(isPrepStarted || todayLog.status || attStats.streak > 0) && (
                   <div className="hero-status-row">
+                    {isPrepStarted && (
+                      <span className="pill att-lock-pill" title="Preparation cannot be cancelled once started">
+                        <Lock size={11} /> Started {formatShortDate(preparationStartDate)} · Day {attStats.prepDayNumber}
+                      </span>
+                    )}
                     {todayLog.status && (
                       <span className={`att-pill ${todayLog.status}`}>
-                        {todayLog.status === "present" ? "Present today" : todayLog.status === "partial" ? "Partial today" : "Absent today"}
+                        {todayLog.status === "present"
+                          ? "Present today"
+                          : todayLog.status === "partial"
+                            ? "Partial today"
+                            : todayLog.autoMarked
+                              ? "Absent today (auto)"
+                              : "Absent today"}
                       </span>
                     )}
                     {attStats.streak > 0 && (
@@ -941,6 +1068,10 @@ function App() {
             onChange={(nextTimetable) => setData((d) => ({ ...d, timetable: nextTimetable }))}
             dailyLogs={data.dailyLogs}
             onChangeLogs={(nextLogs) => setData((d) => ({ ...d, dailyLogs: nextLogs }))}
+            preparationStartDate={preparationStartDate}
+            onRequestStartPrep={() => setShowStartPrepModal(true)}
+            todayKey={todayKey}
+            isTodayCutoffPassed={isTodayCutoffPassed}
             focusTodayToken={focusTodayToken}
             notify={notify}
           />
@@ -1599,7 +1730,24 @@ function App() {
                         if (!d || typeof d !== "object" || !d.progress || !Array.isArray(d.questions)) {
                           throw Error("Invalid backup format");
                         }
-                        setData(normalizeState(d));
+                        setData((current) => {
+                          const next = normalizeState(d);
+                          if (!current.preparationStartDate) return next;
+                          const keepStart =
+                            next.preparationStartDate &&
+                            next.preparationStartDate < current.preparationStartDate
+                              ? next.preparationStartDate
+                              : current.preparationStartDate;
+                          const keepStartedAt =
+                            keepStart === current.preparationStartDate
+                              ? current.preparationStartedAt
+                              : next.preparationStartedAt;
+                          return {
+                            ...next,
+                            preparationStartDate: keepStart,
+                            preparationStartedAt: keepStartedAt,
+                          };
+                        });
                         notify("Backup restored");
                       } catch (err) {
                         notify(err.message);
@@ -1613,17 +1761,32 @@ function App() {
             <section className="panel editor">
               <h3>Reset workspace</h3>
               <p className="muted">
-                {user
-                  ? "Clear all progress, papers, questions, and results for your account (synced across devices)."
-                  : "Permanently clear this browser's current preparation data."}
+                {isPrepStarted
+                  ? "Clear syllabus progress, papers, questions, timetable, and results. Once started, your preparation start date and daily attendance cannot be cancelled."
+                  : user
+                    ? "Clear all progress, papers, questions, and results for your account (synced across devices)."
+                    : "Permanently clear this browser's current preparation data."}
               </p>
               <button
                 className="danger-btn"
                 onClick={() => {
-                  if (confirm("Delete all CDS Buddy workspace data?")) {
-                    if (!user) localStorage.removeItem("cds-command");
-                    setData(initialState);
-                    notify("Workspace reset");
+                  const msg = isPrepStarted
+                    ? "Reset syllabus progress, papers, questions, timetable, and results? Your preparation start date and daily attendance cannot be cancelled and will be kept."
+                    : "Delete all CDS Buddy workspace data?";
+                  if (confirm(msg)) {
+                    if (!user && !isPrepStarted) localStorage.removeItem("cds-command");
+                    setData((current) => {
+                      const activeStart =
+                        current.preparationStartDate || inferPreparationStartDate(current.dailyLogs);
+                      if (!activeStart) return initialState;
+                      return {
+                        ...initialState,
+                        preparationStartDate: activeStart,
+                        preparationStartedAt: current.preparationStartedAt,
+                        dailyLogs: normalizeDailyLogs(current.dailyLogs),
+                      };
+                    });
+                    notify(isPrepStarted ? "Workspace reset (preparation & attendance kept)" : "Workspace reset");
                   }
                 }}
               >
@@ -1633,6 +1796,53 @@ function App() {
           </>
         )}
       </main>
+
+      {showStartPrepModal && (
+        <div
+          className="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowStartPrepModal(false);
+          }}
+        >
+          <div
+            className="panel editor modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="start-prep-title"
+          >
+            <div className="modal-head">
+              <div>
+                <div className="eyebrow">PERMANENT COMMITMENT</div>
+                <h3 id="start-prep-title">Start your preparation?</h3>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Close modal"
+                onClick={() => setShowStartPrepModal(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="notice">
+              <AlertTriangle size={16} />
+              <span>
+                Once started, preparation <strong>cannot be cancelled</strong>. Day 1 starts today (
+                <strong>{formatShortDate(todayKey)}</strong>) and is marked Present. Mark your attendance daily — any
+                day left unmarked will be automatically marked <strong>Absent at 11:59 PM</strong>.
+              </span>
+            </p>
+            <div className="modal-actions">
+              <button type="button" className="secondary" onClick={() => setShowStartPrepModal(false)}>
+                Not yet
+              </button>
+              <button type="button" className="primary" onClick={confirmStartPreparation}>
+                <Play size={15} /> Start preparation
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showAdd && (
         <div
