@@ -380,6 +380,10 @@ function App() {
       ),
     []
   );
+  const todayKey = getLocalDateKey();
+  const safeDailyLogs = useMemo(() => normalizeDailyLogs(data.dailyLogs), [data.dailyLogs]);
+  const todayLog = safeDailyLogs[todayKey] || { status: "", rating: 0, completedSlotIds: [] };
+  const attStats = useMemo(() => computeAttendanceStats(safeDailyLogs, todayKey), [safeDailyLogs, todayKey]);
   const done = allTopics.filter((t) => data.progress[t.id]).length;
   const overall = allTopics.length ? Math.round((done / allTopics.length) * 100) : 0;
   const subjectStats = syllabus.map((s) => {
@@ -656,11 +660,6 @@ function App() {
       };
     });
   }
-
-  const todayKey = getLocalDateKey();
-  const safeDailyLogs = useMemo(() => normalizeDailyLogs(data.dailyLogs), [data.dailyLogs]);
-  const todayLog = safeDailyLogs[todayKey] || { status: "", rating: 0, completedSlotIds: [] };
-  const attStats = useMemo(() => computeAttendanceStats(safeDailyLogs, todayKey), [safeDailyLogs, todayKey]);
 
   const nav = [
     ["Dashboard", Home],
