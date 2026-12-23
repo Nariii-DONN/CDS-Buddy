@@ -468,7 +468,7 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
                 type="button"
                 title={`${formatShortDate(d.dateKey)}: ${d.status || "Not marked"}`}
                 aria-label={`${formatShortDate(d.dateKey)}: ${d.status || "Not marked"}`}
-                className={`att-cell ${d.status || "empty"} ${d.dateKey === logDate ? "selected" : ""}`}
+                className={`att-cell ${d.status || "unmarked"} ${d.dateKey === logDate ? "selected" : ""}`}
                 onClick={() => selectCheckinDate(d.dateKey)}
               />
             ))}
