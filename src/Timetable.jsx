@@ -10,7 +10,6 @@ import {
   Pencil,
   Plus,
   Sparkles,
-  Star,
   Trash2,
   X,
 } from "lucide-react";
@@ -167,7 +166,6 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
     end: "08:00",
     subject: "Mathematics",
     topic: "",
-    notes: "",
   });
 
   const [copySource, setCopySource] = useState(null); // weekday string | null
@@ -209,7 +207,6 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
       end: "08:00",
       subject: "Mathematics",
       topic: "",
-      notes: "",
     });
     setModalOpen(true);
   }
@@ -222,7 +219,6 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
       end: slot.end,
       subject: slot.subject,
       topic: slot.topic || "",
-      notes: slot.notes || "",
     });
     setModalOpen(true);
   }
@@ -244,7 +240,6 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
       end: form.end,
       subject: form.subject,
       topic: form.topic.trim(),
-      notes: form.notes.trim(),
     };
 
     const next = normalizeTimetable(safe);
@@ -336,7 +331,7 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
     };
     const nextEntry = { ...prev, ...patch, updatedAt: Date.now() };
     const nextLogs = { ...safeLogs };
-    if (!nextEntry.status && !nextEntry.rating && !nextEntry.note.trim() && !nextEntry.completedSlotIds.length) {
+    if (!nextEntry.status && !nextEntry.completedSlotIds.length) {
       delete nextLogs[dateKey];
     } else {
       nextLogs[dateKey] = nextEntry;
@@ -368,14 +363,6 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
     ["absent", "Absent"],
   ];
 
-  const RATING_LABELS = {
-    1: "Low",
-    2: "Fair",
-    3: "Okay",
-    4: "Good",
-    5: "Peak",
-  };
-
   return (
     <>
       <div className="page-intro">
@@ -399,7 +386,7 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
       <section className="panel att-card">
         <div className="att-head">
           <div>
-            <div className="eyebrow">DAILY ATTENDANCE &amp; PERFORMANCE</div>
+            <div className="eyebrow">DAILY ATTENDANCE</div>
             <h3>{logDate === todayKey ? `Today · ${logWeekday}` : `${formatShortDate(logDate)} (${logWeekday})`}</h3>
             {logEntry.startedAt > 0 && (
               <small className="muted">
@@ -467,41 +454,6 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
               ))}
             </div>
           </div>
-
-          <div className="att-block">
-            <small className="att-label">
-              PERFORMANCE {logEntry.rating ? `· ${logEntry.rating}/5 (${RATING_LABELS[logEntry.rating]})` : ""}
-            </small>
-            <div className="att-rating-row" role="group" aria-label="Daily performance rating">
-              {[1, 2, 3, 4, 5].map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  aria-label={`Rate ${n} out of 5 (${RATING_LABELS[n]})`}
-                  aria-pressed={logEntry.rating === n}
-                  className={`att-star-btn ${logEntry.rating >= n ? "active" : ""}`}
-                  onClick={() => updateLog(logDate, { rating: logEntry.rating === n ? 0 : n })}
-                >
-                  <Star size={16} fill={logEntry.rating >= n ? "currentColor" : "none"} />
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="att-block att-note-block">
-            <label htmlFor="att-note" className="att-label">
-              DAILY NOTE
-            </label>
-            <input
-              id="att-note"
-              type="text"
-              className="att-note-input"
-              maxLength={200}
-              value={logEntry.note}
-              onChange={(e) => updateLog(logDate, { note: e.target.value })}
-              placeholder="e.g. Solved 30 trigonometry PYQs, strong accuracy"
-            />
-          </div>
         </div>
 
         <div className="att-checklist-wrap">
@@ -561,16 +513,12 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
             <b>{attendanceStats.absentCount}</b>
             <small>absent</small>
           </div>
-          <div className="att-kpi">
-            <b>{attendanceStats.ratingCount ? `${attendanceStats.avgRating}/5` : "—"}</b>
-            <small>avg performance</small>
-          </div>
           <div className="att-strip" aria-label="Last 14 days attendance">
             {attendanceStats.last14.map((d) => (
               <button
                 key={d.dateKey}
                 type="button"
-                title={`${formatShortDate(d.dateKey)}: ${d.status || "Not marked"}${d.rating ? ` · ${d.rating}/5` : ""}`}
+                title={`${formatShortDate(d.dateKey)}: ${d.status || "Not marked"}`}
                 aria-label={`${formatShortDate(d.dateKey)}: ${d.status || "Not marked"}`}
                 className={`att-cell ${d.status || "empty"} ${d.dateKey === logDate ? "selected" : ""}`}
                 onClick={() => selectCheckinDate(d.dateKey)}
@@ -735,7 +683,6 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
                             </div>
                           </div>
                           {slot.topic && <b className="tt-topic">{slot.topic}</b>}
-                          {slot.notes && <small className="tt-notes muted">{slot.notes}</small>}
                         </div>
                       );
                     })}
@@ -839,17 +786,6 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
                 value={form.topic}
                 onChange={(e) => setForm((f) => ({ ...f, topic: e.target.value }))}
                 placeholder="e.g. Trigonometry — Identities & PYQs"
-              />
-            </label>
-
-            <label>
-              Notes (optional)
-              <input
-                type="text"
-                maxLength={160}
-                value={form.notes}
-                onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
-                placeholder="e.g. Revise short notes + solve 30 questions"
               />
             </label>
 

@@ -626,7 +626,7 @@ function App() {
     });
     setFocusTodayToken((n) => n + 1);
     setTab("Timetable");
-    notify("Today marked Present — track your slots & performance");
+    notify("Today marked Present — track your daily slots");
   }
 
   function toggleTodaySlot(slotId) {
@@ -786,9 +786,6 @@ function App() {
                     {attStats.streak > 0 && (
                       <span className="pill">{attStats.streak}-day streak</span>
                     )}
-                    {todayLog.rating > 0 && (
-                      <span className="pill">Performance {todayLog.rating}/5</span>
-                    )}
                   </div>
                 )}
               </div>
@@ -892,7 +889,7 @@ function App() {
                         setTab("Timetable");
                       }}
                     >
-                      Mark attendance &amp; performance <ChevronRight size={15} />
+                      Mark attendance <ChevronRight size={15} />
                     </button>
                   </div>
                   <section className="panel">
