@@ -21,7 +21,7 @@ function GoogleIcon() {
   );
 }
 
-export default function AuthPage({ onContinueLocal }) {
+export default function AuthPage({ onContinueLocal, onAuthStart, onAuthEnd }) {
   const [mode, setMode] = useState("login"); // "login" | "signup" | "reset"
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -42,16 +42,20 @@ export default function AuthPage({ onContinueLocal }) {
     setError("");
     setInfo("");
     setBusy(true);
+    if (mode !== "reset") onAuthStart?.();
     try {
       if (mode === "login") {
-        await signInWithEmail({ email, password });
+        const res = await signInWithEmail({ email, password });
+        onAuthEnd?.(res);
       } else if (mode === "signup") {
-        await signUpWithEmail({ name, email, password });
+        const res = await signUpWithEmail({ name, email, password });
+        onAuthEnd?.(res);
       } else {
         await sendPasswordReset(email);
         setInfo("Password reset link sent. Check your inbox (and spam folder).");
       }
     } catch (err) {
+      if (mode !== "reset") onAuthEnd?.(null);
       setError(authErrorMessage(err));
     } finally {
       setBusy(false);
@@ -62,9 +66,12 @@ export default function AuthPage({ onContinueLocal }) {
     setError("");
     setInfo("");
     setBusy(true);
+    onAuthStart?.();
     try {
-      await signInWithGoogle();
+      const res = await signInWithGoogle();
+      onAuthEnd?.(res);
     } catch (err) {
+      onAuthEnd?.(null);
       setError(authErrorMessage(err));
     } finally {
       setBusy(false);

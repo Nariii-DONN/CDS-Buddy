@@ -44,6 +44,7 @@ import {
   cloudEnabled,
   cloudUpload,
   deleteCurrentAccount,
+  deleteUploadedFile,
   getSeatStatus,
   isPasswordUser,
   saveWorkspace,
@@ -100,9 +101,9 @@ function readLegacyLocalData() {
   return null;
 }
 
-function userInitials(user) {
+function userInitials(user, displayName) {
   if (!user) return "CB";
-  const src = (user.displayName || user.email || "CB").trim();
+  const src = (displayName || user.displayName || user.email || "CB").trim();
   const parts = src.split(/[\s@._-]+/).filter(Boolean);
   if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
   return src.slice(0, 2).toUpperCase();
@@ -111,6 +112,7 @@ function userInitials(user) {
 function App() {
   const [authReady, setAuthReady] = useState(!cloudEnabled);
   const [user, setUser] = useState(null);
+  const [displayNameOverride, setDisplayNameOverride] = useState("");
   const [localBypass, setLocalBypass] = useState(!cloudEnabled);
   const [seats, setSeats] = useState({ count: 0, max: MAX_USERS });
   const [syncState, setSyncState] = useState(cloudEnabled ? "syncing" : "local");
@@ -141,6 +143,7 @@ function App() {
   const hasRemoteSnapshotRef = useRef(false);
   const isRemoteUpdateRef = useRef(false);
   const lastAppliedTsRef = useRef(0);
+  const authInFlightRef = useRef(false);
 
   const notify = (m) => {
     setToast(m);
@@ -173,9 +176,11 @@ function App() {
       return undefined;
     }
     return watchAuth(async (u) => {
+      if (authInFlightRef.current) return;
       if (u && u.isAnonymous) {
         await signOutUser().catch(() => {});
         setUser(null);
+        setDisplayNameOverride("");
         setAuthReady(true);
         return;
       }
@@ -184,14 +189,17 @@ function App() {
           const seatInfo = await claimSeat(u.uid);
           setSeats(seatInfo);
           setUser(u);
+          setDisplayNameOverride(u.displayName || "");
           setLocalBypass(false);
         } catch (err) {
           await signOutUser().catch(() => {});
           setUser(null);
+          setDisplayNameOverride("");
           notify(authErrorMessage(err));
         }
       } else {
         setUser(null);
+        setDisplayNameOverride("");
         setSeats({ count: 0, max: MAX_USERS });
       }
       setAuthReady(true);
@@ -340,8 +348,23 @@ function App() {
 
   useEffect(() => {
     if (!activeTest) return;
-    const id = setInterval(() => setTimer((t) => Math.max(0, t - 1)), 1000);
-    return () => clearInterval(id);
+    const tick = () => {
+      if (activeTest.endsAt) {
+        setTimer(Math.max(0, Math.ceil((activeTest.endsAt - Date.now()) / 1000)));
+      } else {
+        setTimer((t) => Math.max(0, t - 1));
+      }
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [activeTest]);
 
   useEffect(() => {
@@ -448,6 +471,7 @@ function App() {
       questionIds: qs.map((q) => q.id),
       answers: {},
       startedAt: Date.now(),
+      endsAt: Date.now() + dur * 60 * 1000,
     };
     setActiveTest(t);
     setTimer(dur * 60);
@@ -459,12 +483,15 @@ function App() {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
-      if (cloudEnabled && user) {
-        await saveWorkspace(user.uid, data, Math.max(Date.now(), lastAppliedTsRef.current + 1)).catch(() => {});
+      if (cloudEnabled && user && navigator.onLine) {
+        const flush = saveWorkspace(user.uid, data, Math.max(Date.now(), lastAppliedTsRef.current + 1));
+        const timeout = new Promise((resolve) => setTimeout(resolve, 2000));
+        await Promise.race([flush.catch(() => {}), timeout]);
       }
     }
     await signOutUser().catch(() => {});
     setUser(null);
+    setDisplayNameOverride("");
     setLocalBypass(false);
   }
 
@@ -506,7 +533,22 @@ function App() {
   if (!user && !localBypass) {
     return (
       <>
-        <AuthPage onContinueLocal={() => setLocalBypass(true)} />
+        <AuthPage
+          onContinueLocal={() => setLocalBypass(true)}
+          onAuthStart={() => {
+            authInFlightRef.current = true;
+          }}
+          onAuthEnd={(res) => {
+            authInFlightRef.current = false;
+            if (res?.user) {
+              setSeats(res.seats || { count: 1, max: MAX_USERS });
+              setUser(res.user);
+              setDisplayNameOverride(res.displayName || res.user.displayName || "");
+              setLocalBypass(false);
+              setAuthReady(true);
+            }
+          }}
+        />
         {toast && <div className="toast">{toast}</div>}
       </>
     );
@@ -670,7 +712,7 @@ function App() {
       <main className="main">
         <header className="topbar">
           <div>
-            <div className="eyebrow">{user ? user.displayName || user.email : "PERSONAL TRAINING SYSTEM"}</div>
+            <div className="eyebrow">{user ? displayNameOverride || user.displayName || user.email : "PERSONAL TRAINING SYSTEM"}</div>
             <h1>{tab === "Exam" && activeTest ? "Live examination" : tab}</h1>
           </div>
           <div className="top-right">
@@ -683,7 +725,7 @@ function App() {
               <span className={`dot ${online ? "green" : ""}`}></span> CDS 1 · 2027
             </span>
             <div className="avatar" title={user ? user.email : "Local mode"}>
-              {userInitials(user)}
+              {userInitials(user, displayNameOverride)}
             </div>
             <button
               className="icon-btn mobile-only"
@@ -770,7 +812,7 @@ function App() {
               <Stat
                 icon={Target}
                 label="BEST SCORE"
-                value={data.tests.length ? `${Math.max(...data.tests.map((t) => resultFor(t).marks)).toFixed(1)}/300` : "—"}
+                value={data.tests.length ? `${Math.max(...data.tests.map((t) => resultFor(t).marks)).toFixed(1)}/100` : "—"}
               />
               <Stat icon={Activity} label="OVERALL PROGRESS" value={`${overall}%`} />
             </section>
@@ -1050,7 +1092,21 @@ function App() {
                       className="icon-btn"
                       aria-label={`Delete ${p.title || p.name}`}
                       title="Delete"
-                      onClick={() => setData((d) => ({ ...d, papers: d.papers.filter((x) => x.id !== p.id) }))}
+                      onClick={async () => {
+                        if (!confirm(`Delete "${p.title || p.name}" from your library?`)) return;
+                        if (p.storagePath) {
+                          await deleteUploadedFile(p.storagePath).catch(() => {});
+                        }
+                        if (examSetup.paperId === p.id) {
+                          setExamSetup((x) => ({ ...x, paperId: "" }));
+                        }
+                        setData((d) => ({
+                          ...d,
+                          papers: d.papers.filter((x) => x.id !== p.id),
+                          questions: d.questions.map((q) => (q.paperId === p.id ? { ...q, paperId: null } : q)),
+                        }));
+                        notify("Paper removed");
+                      }}
                     >
                       <Trash2 size={16} />
                     </button>
@@ -1067,7 +1123,17 @@ function App() {
               <div className="form-grid">
                 <label>
                   Subject
-                  <select value={paper.subject} onChange={(e) => setPaper((p) => ({ ...p, subject: e.target.value }))}>
+                  <select
+                    value={paper.subject}
+                    onChange={(e) => {
+                      const nextSubj = e.target.value;
+                      setPaper((p) => ({ ...p, subject: nextSubj }));
+                      const assigned = data.papers.find((p) => p.id === examSetup.paperId && p.title);
+                      if (assigned && assigned.subject !== nextSubj) {
+                        setExamSetup((x) => ({ ...x, paperId: "" }));
+                      }
+                    }}
+                  >
                     {["English", "GK", "Mathematics"].map((x) => (
                       <option key={x}>{x}</option>
                     ))}
@@ -1210,7 +1276,15 @@ function App() {
                   Question paper
                   <select
                     value={examSetup.paperId}
-                    onChange={(e) => setExamSetup((x) => ({ ...x, paperId: e.target.value }))}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      const chosen = data.papers.find((p) => p.id === pid && p.title);
+                      setExamSetup((x) => ({
+                        ...x,
+                        paperId: pid,
+                        duration: chosen?.duration || x.duration,
+                      }));
+                    }}
                   >
                     <option value="">All subject questions</option>
                     {data.papers
@@ -1395,7 +1469,11 @@ function App() {
                       <CartesianGrid strokeDasharray="3 3" stroke="#26342e" />
                       <XAxis dataKey="attempt" stroke="#85948c" />
                       <YAxis stroke="#85948c" />
-                      <Tooltip contentStyle={{ background: "#101b16", border: "1px solid #304238" }} />
+                      <Tooltip
+                        contentStyle={{ background: "#101b16", border: "1px solid #304238", borderRadius: 8 }}
+                        labelStyle={{ color: "#e8eee9", fontWeight: 700 }}
+                        itemStyle={{ color: "#c6ed67" }}
+                      />
                       <Bar dataKey="score" fill="#c6ed67" radius={[5, 5, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
@@ -1449,7 +1527,7 @@ function App() {
             {user && (
               <section className="panel editor">
                 <div className="eyebrow">ACCOUNT &amp; MULTI-DEVICE SYNC</div>
-                <h3>{user.displayName || "Account"}</h3>
+                <h3>{displayNameOverride || user.displayName || "Account"}</h3>
                 <p className="muted">{user.email}</p>
                 <div className="test-info">
                   <div>

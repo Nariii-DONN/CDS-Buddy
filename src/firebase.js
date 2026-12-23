@@ -5,6 +5,7 @@ import {
   signInWithEmailAndPassword,
   GoogleAuthProvider,
   signInWithPopup,
+  getAdditionalUserInfo,
   reauthenticateWithPopup,
   sendPasswordResetEmail,
   updateProfile,
@@ -26,7 +27,7 @@ import {
   onSnapshot,
   runTransaction,
 } from "firebase/firestore";
-import { getStorage, ref, uploadBytes, getDownloadURL } from "firebase/storage";
+import { getStorage, ref, uploadBytes, getDownloadURL, deleteObject } from "firebase/storage";
 
 export const MAX_USERS = 5;
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
@@ -160,11 +161,13 @@ export async function signUpWithEmail({ name, email, password }) {
       email: cleanEmail,
       createdAt: Date.now(),
     });
-    return { user: cred.user, seats };
+    return { user: cred.user, seats, displayName: cleanName };
   } catch (err) {
-    try {
-      await deleteUser(cred.user);
-    } catch {
+    // Only delete the brand-new account if the workspace seat cap rejected it;
+    // on transient network/rules errors, sign out so the user can retry cleanly.
+    if (err?.code === "SEAT_LIMIT_REACHED") {
+      await deleteUser(cred.user).catch(() => signOut(auth).catch(() => {}));
+    } else {
       await signOut(auth).catch(() => {});
     }
     throw err;
@@ -189,6 +192,7 @@ export async function signInWithGoogle() {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
   const cred = await signInWithPopup(auth, provider);
+  const isNewUser = Boolean(getAdditionalUserInfo(cred)?.isNewUser);
   try {
     const seats = await claimSeat(cred.user.uid);
     await setDoc(
@@ -202,9 +206,10 @@ export async function signInWithGoogle() {
     );
     return { user: cred.user, seats };
   } catch (err) {
-    try {
-      await deleteUser(cred.user);
-    } catch {
+    // Critical safety: never delete an existing Google account on transient errors.
+    if (isNewUser && err?.code === "SEAT_LIMIT_REACHED") {
+      await deleteUser(cred.user).catch(() => signOut(auth).catch(() => {}));
+    } else {
       await signOut(auth).catch(() => {});
     }
     throw err;
@@ -297,5 +302,10 @@ export async function cloudUpload(uid, file) {
   const storageRef = ref(storage, path);
   await uploadBytes(storageRef, file);
   const downloadUrl = await getDownloadURL(storageRef);
-  return { path, downloadUrl };
+  return { storagePath: path, downloadUrl };
+}
+
+export async function deleteUploadedFile(storagePath) {
+  if (!cloudEnabled || !storage || !storagePath) return;
+  await deleteObject(ref(storage, storagePath));
 }
