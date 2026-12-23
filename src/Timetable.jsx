@@ -1,7 +1,29 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { CalendarDays, Clock3, Copy, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
+import {
+  CalendarDays,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  Copy,
+  Flame,
+  Pencil,
+  Plus,
+  Sparkles,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
 import { TIMETABLE_SUBJECTS, WEEKDAYS, emptyTimetable } from "./data";
-import { uid } from "./utils";
+import {
+  computeAttendanceStats,
+  formatShortDate,
+  getLocalDateKey,
+  getWeekdayForDateKey,
+  normalizeDailyLogs,
+  shiftDateKey,
+  uid,
+} from "./utils";
 
 const SUBJECT_COLORS = {
   English: "#62c4d9",
@@ -120,12 +142,22 @@ function buildStarterTimetable() {
   };
 }
 
-export default function Timetable({ timetable, onChange, notify }) {
+export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs, focusTodayToken, notify }) {
+  const todayKey = getLocalDateKey();
   const today = getTodayName();
   const safe = useMemo(() => normalizeTimetable(timetable), [timetable]);
+  const safeLogs = useMemo(() => normalizeDailyLogs(dailyLogs), [dailyLogs]);
 
   const [viewMode, setViewMode] = useState("week"); // "week" | "day"
   const [selectedDay, setSelectedDay] = useState(today);
+  const [logDate, setLogDate] = useState(todayKey);
+
+  useEffect(() => {
+    if (!focusTodayToken) return;
+    setLogDate(todayKey);
+    setSelectedDay(today);
+    setViewMode("day");
+  }, [focusTodayToken, todayKey, today]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null); // { day, id } | null
@@ -278,6 +310,72 @@ export default function Timetable({ timetable, onChange, notify }) {
 
   const visibleDays = viewMode === "day" ? [selectedDay] : WEEKDAYS;
 
+  const logWeekday = getWeekdayForDateKey(logDate);
+  const logEntry = safeLogs[logDate] || {
+    status: "",
+    startedAt: 0,
+    rating: 0,
+    completedSlotIds: [],
+    note: "",
+    updatedAt: 0,
+  };
+  const logDaySlots = useMemo(() => sortSlots(safe[logWeekday] || []), [safe, logWeekday]);
+  const logCompletedCount = logDaySlots.filter((s) => logEntry.completedSlotIds.includes(s.id)).length;
+  const logPct = logDaySlots.length ? Math.round((logCompletedCount / logDaySlots.length) * 100) : 0;
+  const attendanceStats = useMemo(() => computeAttendanceStats(safeLogs, todayKey), [safeLogs, todayKey]);
+
+  function updateLog(dateKey, patch) {
+    if (!onChangeLogs) return;
+    const prev = safeLogs[dateKey] || {
+      status: "",
+      startedAt: 0,
+      rating: 0,
+      completedSlotIds: [],
+      note: "",
+      updatedAt: 0,
+    };
+    const nextEntry = { ...prev, ...patch, updatedAt: Date.now() };
+    const nextLogs = { ...safeLogs };
+    if (!nextEntry.status && !nextEntry.rating && !nextEntry.note.trim() && !nextEntry.completedSlotIds.length) {
+      delete nextLogs[dateKey];
+    } else {
+      nextLogs[dateKey] = nextEntry;
+    }
+    onChangeLogs(nextLogs);
+  }
+
+  function toggleSlotDone(dateKey, slotId) {
+    const cur = safeLogs[dateKey]?.completedSlotIds || [];
+    const exists = cur.includes(slotId);
+    const nextIds = exists ? cur.filter((id) => id !== slotId) : [...cur, slotId];
+    const patch = { completedSlotIds: nextIds };
+    if (!exists && !safeLogs[dateKey]?.status) {
+      patch.status = "present";
+      patch.startedAt = Date.now();
+    }
+    updateLog(dateKey, patch);
+  }
+
+  function selectCheckinDate(nextKey) {
+    if (nextKey > todayKey) return;
+    setLogDate(nextKey);
+    setSelectedDay(getWeekdayForDateKey(nextKey));
+  }
+
+  const STATUS_OPTIONS = [
+    ["present", "Present"],
+    ["partial", "Partial"],
+    ["absent", "Absent"],
+  ];
+
+  const RATING_LABELS = {
+    1: "Low",
+    2: "Fair",
+    3: "Okay",
+    4: "Good",
+    5: "Peak",
+  };
+
   return (
     <>
       <div className="page-intro">
@@ -297,6 +395,190 @@ export default function Timetable({ timetable, onChange, notify }) {
           </button>
         </div>
       </div>
+
+      <section className="panel att-card">
+        <div className="att-head">
+          <div>
+            <div className="eyebrow">DAILY ATTENDANCE &amp; PERFORMANCE</div>
+            <h3>{logDate === todayKey ? `Today · ${logWeekday}` : `${formatShortDate(logDate)} (${logWeekday})`}</h3>
+            {logEntry.startedAt > 0 && (
+              <small className="muted">
+                Started at {new Date(logEntry.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              </small>
+            )}
+          </div>
+          <div className="att-date-nav">
+            <button
+              type="button"
+              className="icon-btn att-nav-btn"
+              aria-label="Previous day"
+              onClick={() => selectCheckinDate(shiftDateKey(logDate, -1))}
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <input
+              type="date"
+              className="att-date-input"
+              aria-label="Select attendance date"
+              max={todayKey}
+              value={logDate}
+              onChange={(e) => {
+                if (e.target.value) selectCheckinDate(e.target.value);
+              }}
+            />
+            <button
+              type="button"
+              className="icon-btn att-nav-btn"
+              aria-label="Next day"
+              disabled={logDate >= todayKey}
+              onClick={() => selectCheckinDate(shiftDateKey(logDate, 1))}
+            >
+              <ChevronRight size={16} />
+            </button>
+            {logDate !== todayKey && (
+              <button type="button" className="tt-chip active" onClick={() => selectCheckinDate(todayKey)}>
+                Today
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="att-grid">
+          <div className="att-block">
+            <small className="att-label">ATTENDANCE</small>
+            <div className="att-status-row" role="group" aria-label="Daily attendance status">
+              {STATUS_OPTIONS.map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  aria-pressed={logEntry.status === val}
+                  className={`att-status-btn ${val} ${logEntry.status === val ? "active" : ""}`}
+                  onClick={() => {
+                    const nextStatus = logEntry.status === val ? "" : val;
+                    updateLog(logDate, {
+                      status: nextStatus,
+                      startedAt: nextStatus === "present" && !logEntry.startedAt ? Date.now() : logEntry.startedAt,
+                    });
+                    notify(nextStatus ? `Marked ${label} for ${formatShortDate(logDate)}` : "Attendance cleared");
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="att-block">
+            <small className="att-label">
+              PERFORMANCE {logEntry.rating ? `· ${logEntry.rating}/5 (${RATING_LABELS[logEntry.rating]})` : ""}
+            </small>
+            <div className="att-rating-row" role="group" aria-label="Daily performance rating">
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  aria-label={`Rate ${n} out of 5 (${RATING_LABELS[n]})`}
+                  aria-pressed={logEntry.rating === n}
+                  className={`att-star-btn ${logEntry.rating >= n ? "active" : ""}`}
+                  onClick={() => updateLog(logDate, { rating: logEntry.rating === n ? 0 : n })}
+                >
+                  <Star size={16} fill={logEntry.rating >= n ? "currentColor" : "none"} />
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="att-block att-note-block">
+            <label htmlFor="att-note" className="att-label">
+              DAILY NOTE
+            </label>
+            <input
+              id="att-note"
+              type="text"
+              className="att-note-input"
+              maxLength={200}
+              value={logEntry.note}
+              onChange={(e) => updateLog(logDate, { note: e.target.value })}
+              placeholder="e.g. Solved 30 trigonometry PYQs, strong accuracy"
+            />
+          </div>
+        </div>
+
+        <div className="att-checklist-wrap">
+          <div className="att-checklist-head">
+            <small className="att-label">{logWeekday.toUpperCase()} SLOT COMPLETION</small>
+            <small className="muted">
+              {logDaySlots.length ? `${logCompletedCount}/${logDaySlots.length} done · ${logPct}%` : "No slots scheduled"}
+            </small>
+          </div>
+          {logDaySlots.length > 0 ? (
+            <>
+              <div className="progress-track">
+                <span style={{ width: `${logPct}%` }} />
+              </div>
+              <div className="att-slot-checks">
+                {logDaySlots.map((slot) => {
+                  const checked = logEntry.completedSlotIds.includes(slot.id);
+                  const color = SUBJECT_COLORS[slot.subject] || SUBJECT_COLORS.Other;
+                  return (
+                    <label className={`topic-check att-slot-check ${checked ? "done" : ""}`} key={slot.id}>
+                      <input type="checkbox" checked={checked} onChange={() => toggleSlotDone(logDate, slot.id)} />
+                      <span className="att-slot-subj" style={{ color }}>
+                        {slot.subject}
+                      </span>
+                      <span className="att-slot-meta">
+                        {formatClock(slot.start)}–{formatClock(slot.end)}
+                        {slot.topic ? ` · ${slot.topic}` : ""}
+                      </span>
+                      {checked && <CheckCircle2 size={15} className="success" />}
+                    </label>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <small className="muted">
+              Add slots for {logWeekday} below to tick off each subject session daily.
+            </small>
+          )}
+        </div>
+
+        <div className="att-summary-bar">
+          <div className="att-kpi">
+            <Flame size={15} className="success" />
+            <b>{attendanceStats.streak}</b>
+            <small>day streak</small>
+          </div>
+          <div className="att-kpi">
+            <b>{attendanceStats.presentCount}</b>
+            <small>present</small>
+          </div>
+          <div className="att-kpi">
+            <b>{attendanceStats.partialCount}</b>
+            <small>partial</small>
+          </div>
+          <div className="att-kpi">
+            <b>{attendanceStats.absentCount}</b>
+            <small>absent</small>
+          </div>
+          <div className="att-kpi">
+            <b>{attendanceStats.ratingCount ? `${attendanceStats.avgRating}/5` : "—"}</b>
+            <small>avg performance</small>
+          </div>
+          <div className="att-strip" aria-label="Last 14 days attendance">
+            {attendanceStats.last14.map((d) => (
+              <button
+                key={d.dateKey}
+                type="button"
+                title={`${formatShortDate(d.dateKey)}: ${d.status || "Not marked"}${d.rating ? ` · ${d.rating}/5` : ""}`}
+                aria-label={`${formatShortDate(d.dateKey)}: ${d.status || "Not marked"}`}
+                className={`att-cell ${d.status || "empty"} ${d.dateKey === logDate ? "selected" : ""}`}
+                onClick={() => selectCheckinDate(d.dateKey)}
+              />
+            ))}
+          </div>
+        </div>
+      </section>
 
       <section className="stats">
         <div className="stat-card">

@@ -29,7 +29,14 @@ import {
 } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { syllabus, initialState } from "./data";
-import { scoreTest, parseAnswerKey, uid } from "./utils";
+import {
+  computeAttendanceStats,
+  getLocalDateKey,
+  normalizeDailyLogs,
+  parseAnswerKey,
+  scoreTest,
+  uid,
+} from "./utils";
 import {
   MAX_USERS,
   authErrorMessage,
@@ -58,6 +65,7 @@ function normalizeState(raw) {
     questions: Array.isArray(raw.questions) ? raw.questions : [],
     papers: Array.isArray(raw.papers) ? raw.papers : [],
     timetable: normalizeTimetable(raw.timetable),
+    dailyLogs: normalizeDailyLogs(raw.dailyLogs),
     settings: { ...initialState.settings, ...(raw.settings && typeof raw.settings === "object" ? raw.settings : {}) },
   };
 }
@@ -68,12 +76,15 @@ function hasWorkspaceContent(d) {
     d.timetable &&
     typeof d.timetable === "object" &&
     Object.values(d.timetable).some((arr) => Array.isArray(arr) && arr.length > 0);
+  const hasDailyLogs =
+    d.dailyLogs && typeof d.dailyLogs === "object" && Object.keys(d.dailyLogs).length > 0;
   return (
     Object.values(d.progress || {}).some(Boolean) ||
     (Array.isArray(d.questions) && d.questions.length > 0) ||
     (Array.isArray(d.tests) && d.tests.length > 0) ||
     (Array.isArray(d.papers) && d.papers.length > 0) ||
-    Boolean(hasTimetable)
+    Boolean(hasTimetable) ||
+    Boolean(hasDailyLogs)
   );
 }
 
@@ -110,6 +121,7 @@ function App() {
   const [data, setData] = useState(initialState);
   const [ready, setReady] = useState(false);
   const [tab, setTab] = useState("Dashboard");
+  const [focusTodayToken, setFocusTodayToken] = useState(0);
   const [expanded, setExpanded] = useState({});
   const [showAdd, setShowAdd] = useState(false);
   const [showDeleteAccount, setShowDeleteAccount] = useState(false);
@@ -541,6 +553,73 @@ function App() {
             ? "Check Settings / connection"
             : "Configure Firebase for cloud sync";
 
+  function startTodayPreparation() {
+    const todayKey = getLocalDateKey();
+    setData((d) => {
+      const logs = normalizeDailyLogs(d.dailyLogs);
+      const prev = logs[todayKey] || {
+        status: "",
+        startedAt: 0,
+        rating: 0,
+        completedSlotIds: [],
+        note: "",
+        updatedAt: 0,
+      };
+      return {
+        ...d,
+        dailyLogs: {
+          ...logs,
+          [todayKey]: {
+            ...prev,
+            status: prev.status === "partial" ? "partial" : "present",
+            startedAt: prev.startedAt || Date.now(),
+            updatedAt: Date.now(),
+          },
+        },
+      };
+    });
+    setFocusTodayToken((n) => n + 1);
+    setTab("Timetable");
+    notify("Today marked Present — track your slots & performance");
+  }
+
+  function toggleTodaySlot(slotId) {
+    const todayKey = getLocalDateKey();
+    setData((d) => {
+      const logs = normalizeDailyLogs(d.dailyLogs);
+      const prev = logs[todayKey] || {
+        status: "",
+        startedAt: 0,
+        rating: 0,
+        completedSlotIds: [],
+        note: "",
+        updatedAt: 0,
+      };
+      const exists = prev.completedSlotIds.includes(slotId);
+      const nextIds = exists
+        ? prev.completedSlotIds.filter((id) => id !== slotId)
+        : [...prev.completedSlotIds, slotId];
+      return {
+        ...d,
+        dailyLogs: {
+          ...logs,
+          [todayKey]: {
+            ...prev,
+            status: !exists && !prev.status ? "present" : prev.status,
+            startedAt: !exists && !prev.startedAt ? Date.now() : prev.startedAt,
+            completedSlotIds: nextIds,
+            updatedAt: Date.now(),
+          },
+        },
+      };
+    });
+  }
+
+  const todayKey = getLocalDateKey();
+  const safeDailyLogs = useMemo(() => normalizeDailyLogs(data.dailyLogs), [data.dailyLogs]);
+  const todayLog = safeDailyLogs[todayKey] || { status: "", rating: 0, completedSlotIds: [] };
+  const attStats = useMemo(() => computeAttendanceStats(safeDailyLogs, todayKey), [safeDailyLogs, todayKey]);
+
   const nav = [
     ["Dashboard", Home],
     ["Syllabus", BookOpen],
@@ -648,9 +727,29 @@ function App() {
                   <em>Under command.</em>
                 </h2>
                 <p>Track every topic, test your readiness and turn preparation into measurable progress.</p>
-                <button className="primary" onClick={() => setTab("Syllabus")}>
-                  Continue syllabus <ChevronRight size={16} />
-                </button>
+                <div className="hero-actions">
+                  <button className="primary" onClick={startTodayPreparation}>
+                    <Play size={16} /> {todayLog.status === "present" || todayLog.status === "partial" ? "Today's check-in" : "Start preparation"}
+                  </button>
+                  <button className="secondary" onClick={() => setTab("Syllabus")}>
+                    Continue syllabus <ChevronRight size={16} />
+                  </button>
+                </div>
+                {(todayLog.status || attStats.streak > 0) && (
+                  <div className="hero-status-row">
+                    {todayLog.status && (
+                      <span className={`att-pill ${todayLog.status}`}>
+                        {todayLog.status === "present" ? "Present today" : todayLog.status === "partial" ? "Partial today" : "Absent today"}
+                      </span>
+                    )}
+                    {attStats.streak > 0 && (
+                      <span className="pill">{attStats.streak}-day streak</span>
+                    )}
+                    {todayLog.rating > 0 && (
+                      <span className="pill">Performance {todayLog.rating}/5</span>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="ring-wrap">
                 <div className="ring" style={{ "--pct": `${overall}%` }}>
@@ -734,40 +833,61 @@ function App() {
             {(() => {
               const today = getTodayName();
               const todaySlots = sortSlots(normalizeTimetable(data.timetable)[today]);
+              const doneToday = todaySlots.filter((s) => todayLog.completedSlotIds.includes(s.id)).length;
               return (
                 <>
                   <div className="section-head">
                     <div>
-                      <div className="eyebrow">TODAY&apos;S PLAN / {today.toUpperCase()}</div>
+                      <div className="eyebrow">
+                        TODAY&apos;S PLAN / {today.toUpperCase()}
+                        {todaySlots.length > 0 ? ` · ${doneToday}/${todaySlots.length} DONE` : ""}
+                      </div>
                       <h3>Today&apos;s schedule</h3>
                     </div>
-                    <button className="ghost" onClick={() => setTab("Timetable")}>
-                      Edit timetable <ChevronRight size={15} />
+                    <button
+                      className="ghost"
+                      onClick={() => {
+                        setFocusTodayToken((n) => n + 1);
+                        setTab("Timetable");
+                      }}
+                    >
+                      Mark attendance &amp; performance <ChevronRight size={15} />
                     </button>
                   </div>
                   <section className="panel">
                     {todaySlots.length ? (
-                      todaySlots.map((slot) => (
-                        <div className="list-row" key={slot.id}>
-                          <div className="list-icon">
-                            <CalendarDays size={17} />
+                      todaySlots.map((slot) => {
+                        const checked = todayLog.completedSlotIds.includes(slot.id);
+                        return (
+                          <div className="list-row" key={slot.id}>
+                            <input
+                              type="checkbox"
+                              className="dash-slot-check"
+                              aria-label={`Mark ${slot.subject} slot done`}
+                              checked={checked}
+                              onChange={() => toggleTodaySlot(slot.id)}
+                            />
+                            <div className="grow">
+                              <b style={checked ? { textDecoration: "line-through", opacity: 0.7 } : undefined}>
+                                {slot.subject}
+                                {slot.topic ? ` · ${slot.topic}` : ""}
+                              </b>
+                              <small>
+                                {formatClock(slot.start)} – {formatClock(slot.end)}
+                              </small>
+                            </div>
+                            {checked ? (
+                              <CheckCircle2 size={17} className="success" />
+                            ) : (
+                              <strong>{formatMinutes(slotDurationMinutes(slot))}</strong>
+                            )}
                           </div>
-                          <div className="grow">
-                            <b>
-                              {slot.subject}
-                              {slot.topic ? ` · ${slot.topic}` : ""}
-                            </b>
-                            <small>
-                              {formatClock(slot.start)} – {formatClock(slot.end)}
-                            </small>
-                          </div>
-                          <strong>{formatMinutes(slotDurationMinutes(slot))}</strong>
-                        </div>
-                      ))
+                        );
+                      })
                     ) : (
                       <Empty
                         title={`No slots scheduled for ${today}`}
-                        body="Open Timetable to plan your weekday subjects."
+                        body="Open Timetable to plan your weekday subjects and log daily attendance."
                       />
                     )}
                   </section>
@@ -781,6 +901,9 @@ function App() {
           <Timetable
             timetable={data.timetable}
             onChange={(nextTimetable) => setData((d) => ({ ...d, timetable: nextTimetable }))}
+            dailyLogs={data.dailyLogs}
+            onChangeLogs={(nextLogs) => setData((d) => ({ ...d, dailyLogs: nextLogs }))}
+            focusTodayToken={focusTodayToken}
             notify={notify}
           />
         )}
