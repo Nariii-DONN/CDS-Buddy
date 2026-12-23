@@ -124,7 +124,6 @@ export default function Timetable({ timetable, onChange, notify }) {
   const today = getTodayName();
   const safe = useMemo(() => normalizeTimetable(timetable), [timetable]);
 
-  const [subjectFilter, setSubjectFilter] = useState("All");
   const [viewMode, setViewMode] = useState("week"); // "week" | "day"
   const [selectedDay, setSelectedDay] = useState(today);
 
@@ -176,7 +175,7 @@ export default function Timetable({ timetable, onChange, notify }) {
       day: day || selectedDay || today,
       start: "06:30",
       end: "08:00",
-      subject: subjectFilter !== "All" ? subjectFilter : "Mathematics",
+      subject: "Mathematics",
       topic: "",
       notes: "",
     });
@@ -331,22 +330,6 @@ export default function Timetable({ timetable, onChange, notify }) {
       </section>
 
       <div className="tt-toolbar">
-        <div className="tt-filters" role="group" aria-label="Filter by subject">
-          {["All", ...TIMETABLE_SUBJECTS].map((subj) => (
-            <button
-              key={subj}
-              type="button"
-              aria-pressed={subjectFilter === subj}
-              className={`tt-chip ${subjectFilter === subj ? "active" : ""}`}
-              onClick={() => setSubjectFilter(subj)}
-            >
-              {subj !== "All" && (
-                <span className="tt-dot" style={{ background: SUBJECT_COLORS[subj] }} />
-              )}
-              {subj}
-            </button>
-          ))}
-        </div>
         <div className="tt-view-toggle" role="group" aria-label="Timetable view mode">
           <button
             type="button"
@@ -406,11 +389,7 @@ export default function Timetable({ timetable, onChange, notify }) {
       ) : (
         <section className={viewMode === "week" ? "tt-grid" : "tt-day-single"}>
           {visibleDays.map((day) => {
-            const allDaySlots = sortSlots(safe[day]);
-            const daySlots =
-              subjectFilter === "All"
-                ? allDaySlots
-                : allDaySlots.filter((s) => s.subject === subjectFilter);
+            const daySlots = sortSlots(safe[day]);
             const dayMins = daySlots.reduce((sum, s) => sum + slotDurationMinutes(s), 0);
             const isToday = day === today;
             return (
@@ -481,13 +460,11 @@ export default function Timetable({ timetable, onChange, notify }) {
                   </div>
                 ) : (
                   <div className="tt-day-empty">
-                    <small className="muted">
-                      {subjectFilter === "All" ? "Rest day / no slots scheduled" : `No ${subjectFilter} slots`}
-                    </small>
+                    <small className="muted">Rest day / no slots scheduled</small>
                   </div>
                 )}
 
-                {allDaySlots.length > 0 && (
+                {daySlots.length > 0 && (
                   <div className="tt-day-foot">
                     <button type="button" className="ghost" onClick={() => openCopy(day)}>
                       <Copy size={13} /> Copy to…
