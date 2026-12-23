@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   BarChart3,
   BookOpen,
+  CalendarDays,
   CheckCircle2,
   ClipboardList,
   Clock3,
@@ -44,6 +45,7 @@ import {
   watchAuth,
 } from "./firebase";
 import AuthPage from "./AuthPage";
+import Timetable, { formatClock, formatMinutes, getTodayName, normalizeTimetable, slotDurationMinutes, sortSlots } from "./Timetable";
 import "./style.css";
 
 function normalizeState(raw) {
@@ -55,17 +57,23 @@ function normalizeState(raw) {
     tests: Array.isArray(raw.tests) ? raw.tests : [],
     questions: Array.isArray(raw.questions) ? raw.questions : [],
     papers: Array.isArray(raw.papers) ? raw.papers : [],
+    timetable: normalizeTimetable(raw.timetable),
     settings: { ...initialState.settings, ...(raw.settings && typeof raw.settings === "object" ? raw.settings : {}) },
   };
 }
 
 function hasWorkspaceContent(d) {
   if (!d || typeof d !== "object") return false;
+  const hasTimetable =
+    d.timetable &&
+    typeof d.timetable === "object" &&
+    Object.values(d.timetable).some((arr) => Array.isArray(arr) && arr.length > 0);
   return (
     Object.values(d.progress || {}).some(Boolean) ||
     (Array.isArray(d.questions) && d.questions.length > 0) ||
     (Array.isArray(d.tests) && d.tests.length > 0) ||
-    (Array.isArray(d.papers) && d.papers.length > 0)
+    (Array.isArray(d.papers) && d.papers.length > 0) ||
+    Boolean(hasTimetable)
   );
 }
 
@@ -536,6 +544,7 @@ function App() {
   const nav = [
     ["Dashboard", Home],
     ["Syllabus", BookOpen],
+    ["Timetable", CalendarDays],
     ["PYQ Library", FileText],
     ["Exam Centre", ClipboardList],
     ["Results", BarChart3],
@@ -722,7 +731,58 @@ function App() {
                 <Empty title="No examinations yet" body="Add PYQ questions and start your first timed test." />
               )}
             </section>
+            {(() => {
+              const today = getTodayName();
+              const todaySlots = sortSlots(normalizeTimetable(data.timetable)[today]);
+              return (
+                <>
+                  <div className="section-head">
+                    <div>
+                      <div className="eyebrow">TODAY&apos;S PLAN / {today.toUpperCase()}</div>
+                      <h3>Today&apos;s schedule</h3>
+                    </div>
+                    <button className="ghost" onClick={() => setTab("Timetable")}>
+                      Edit timetable <ChevronRight size={15} />
+                    </button>
+                  </div>
+                  <section className="panel">
+                    {todaySlots.length ? (
+                      todaySlots.map((slot) => (
+                        <div className="list-row" key={slot.id}>
+                          <div className="list-icon">
+                            <CalendarDays size={17} />
+                          </div>
+                          <div className="grow">
+                            <b>
+                              {slot.subject}
+                              {slot.topic ? ` · ${slot.topic}` : ""}
+                            </b>
+                            <small>
+                              {formatClock(slot.start)} – {formatClock(slot.end)}
+                            </small>
+                          </div>
+                          <strong>{formatMinutes(slotDurationMinutes(slot))}</strong>
+                        </div>
+                      ))
+                    ) : (
+                      <Empty
+                        title={`No slots scheduled for ${today}`}
+                        body="Open Timetable to plan your weekday subjects."
+                      />
+                    )}
+                  </section>
+                </>
+              );
+            })()}
           </>
+        )}
+
+        {tab === "Timetable" && (
+          <Timetable
+            timetable={data.timetable}
+            onChange={(nextTimetable) => setData((d) => ({ ...d, timetable: nextTimetable }))}
+            notify={notify}
+          />
         )}
 
         {tab === "Syllabus" && (

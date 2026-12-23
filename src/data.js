@@ -22,4 +22,7 @@ export const syllabus = [
   ["Statistics",["Data collection and tabulation","Frequency distribution","Bar charts and pie charts","Histograms and frequency polygons","Mean","Median","Mode"]]
  ]}
 ];
-export const initialState={progress:{},tests:[],questions:[],papers:[],settings:{examDate:"2027-04-11"}};
+export const WEEKDAYS=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
+export const TIMETABLE_SUBJECTS=["English","GK","Mathematics","Revision","Mock Test","Other"];
+export const emptyTimetable=()=>Object.fromEntries(WEEKDAYS.map(d=>[d,[]]));
+export const initialState={progress:{},tests:[],questions:[],papers:[],timetable:emptyTimetable(),settings:{examDate:"2027-04-11"}};
