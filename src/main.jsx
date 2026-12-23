@@ -626,7 +626,7 @@ function App() {
     });
     setFocusTodayToken((n) => n + 1);
     setTab("Timetable");
-    notify("Today marked Present — track your daily slots");
+    notify("Today marked Present");
   }
 
   function toggleTodaySlot(slotId) {

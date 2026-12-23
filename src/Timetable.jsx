@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   CalendarDays,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock3,
@@ -314,9 +313,6 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
     note: "",
     updatedAt: 0,
   };
-  const logDaySlots = useMemo(() => sortSlots(safe[logWeekday] || []), [safe, logWeekday]);
-  const logCompletedCount = logDaySlots.filter((s) => logEntry.completedSlotIds.includes(s.id)).length;
-  const logPct = logDaySlots.length ? Math.round((logCompletedCount / logDaySlots.length) * 100) : 0;
   const attendanceStats = useMemo(() => computeAttendanceStats(safeLogs, todayKey), [safeLogs, todayKey]);
 
   function updateLog(dateKey, patch) {
@@ -337,18 +333,6 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
       nextLogs[dateKey] = nextEntry;
     }
     onChangeLogs(nextLogs);
-  }
-
-  function toggleSlotDone(dateKey, slotId) {
-    const cur = safeLogs[dateKey]?.completedSlotIds || [];
-    const exists = cur.includes(slotId);
-    const nextIds = exists ? cur.filter((id) => id !== slotId) : [...cur, slotId];
-    const patch = { completedSlotIds: nextIds };
-    if (!exists && !safeLogs[dateKey]?.status) {
-      patch.status = "present";
-      patch.startedAt = Date.now();
-    }
-    updateLog(dateKey, patch);
   }
 
   function selectCheckinDate(nextKey) {
@@ -456,60 +440,24 @@ export default function Timetable({ timetable, onChange, dailyLogs, onChangeLogs
           </div>
         </div>
 
-        <div className="att-checklist-wrap">
-          <div className="att-checklist-head">
-            <small className="att-label">{logWeekday.toUpperCase()} SLOT COMPLETION</small>
-            <small className="muted">
-              {logDaySlots.length ? `${logCompletedCount}/${logDaySlots.length} done · ${logPct}%` : "No slots scheduled"}
-            </small>
-          </div>
-          {logDaySlots.length > 0 ? (
-            <>
-              <div className="progress-track">
-                <span style={{ width: `${logPct}%` }} />
-              </div>
-              <div className="att-slot-checks">
-                {logDaySlots.map((slot) => {
-                  const checked = logEntry.completedSlotIds.includes(slot.id);
-                  const color = SUBJECT_COLORS[slot.subject] || SUBJECT_COLORS.Other;
-                  return (
-                    <label className={`topic-check att-slot-check ${checked ? "done" : ""}`} key={slot.id}>
-                      <input type="checkbox" checked={checked} onChange={() => toggleSlotDone(logDate, slot.id)} />
-                      <span className="att-slot-subj" style={{ color }}>
-                        {slot.subject}
-                      </span>
-                      <span className="att-slot-meta">
-                        {formatClock(slot.start)}–{formatClock(slot.end)}
-                        {slot.topic ? ` · ${slot.topic}` : ""}
-                      </span>
-                      {checked && <CheckCircle2 size={15} className="success" />}
-                    </label>
-                  );
-                })}
-              </div>
-            </>
-          ) : (
-            <small className="muted">
-              Add slots for {logWeekday} below to tick off each subject session daily.
-            </small>
-          )}
-        </div>
-
         <div className="att-summary-bar">
           <div className="att-kpi">
             <Flame size={15} className="success" />
             <b>{attendanceStats.streak}</b>
             <small>day streak</small>
           </div>
-          <div className="att-kpi">
+          <div className="att-kpi present">
+            <span className="att-kpi-dot present" />
             <b>{attendanceStats.presentCount}</b>
             <small>present</small>
           </div>
-          <div className="att-kpi">
+          <div className="att-kpi partial">
+            <span className="att-kpi-dot partial" />
             <b>{attendanceStats.partialCount}</b>
             <small>partial</small>
           </div>
-          <div className="att-kpi">
+          <div className="att-kpi absent">
+            <span className="att-kpi-dot absent" />
             <b>{attendanceStats.absentCount}</b>
             <small>absent</small>
           </div>
